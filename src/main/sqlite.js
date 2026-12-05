@@ -94,6 +94,25 @@ async function initDatabase() {
     WHERE competence_month IS NULL OR competence_month = '';
   `);
 
+  // Pagamentos por competência (permite controlar pagamento por mês individualmente, inclusive meses futuros)
+  await dbInstance.exec(`
+    CREATE TABLE IF NOT EXISTS expense_payments (
+      expense_id INTEGER NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
+      competence_month TEXT NOT NULL,
+      is_paid INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      PRIMARY KEY (expense_id, competence_month)
+    );
+  `);
+
+  // Migração idempotente: preserva pagamentos já marcados na coluna legada expenses.is_paid
+  await dbInstance.run(`
+    INSERT OR IGNORE INTO expense_payments (expense_id, competence_month, is_paid)
+    SELECT id, competence_month, is_paid
+    FROM expenses
+    WHERE competence_month IS NOT NULL AND competence_month != '' AND is_paid = 1;
+  `);
+
   // Seed default categories if missing
   const standardCategories = [
     ['Alimentação', '#f97316'],
@@ -157,6 +176,9 @@ async function getOverview() {
     LEFT JOIN credit_cards cc ON e.credit_card_id = cc.id
     ORDER BY e.created_at DESC;
   `);
+  const expensePayments = await db.all(
+    'SELECT expense_id, competence_month, is_paid FROM expense_payments;'
+  );
   const plannedItems = await db.all(`
     SELECT
       p.*,
@@ -175,7 +197,7 @@ async function getOverview() {
       p.created_at DESC;
   `);
 
-  return { accounts, creditCards, categories, expenses, plannedItems };
+  return { accounts, creditCards, categories, expenses, expensePayments, plannedItems };
 }
 
 // Accounts
@@ -307,6 +329,17 @@ async function addExpense(payload) {
     due_day, is_paid ? 1 : 0, is_active !== 0 ? 1 : 0, competence_month || null
   ]);
 
+  if (competence_month && is_paid) {
+    await db.run(
+      `INSERT INTO expense_payments (expense_id, competence_month, is_paid, updated_at)
+       VALUES (?, ?, 1, datetime('now', 'localtime'))
+       ON CONFLICT(expense_id, competence_month) DO UPDATE SET
+         is_paid = excluded.is_paid,
+         updated_at = datetime('now', 'localtime');`,
+      [res.lastID, competence_month]
+    );
+  }
+
   return res.lastID;
 }
 
@@ -361,23 +394,90 @@ async function updateExpense(id, payload) {
     competence_month || null,
     id
   ]);
+
+  if (competence_month) {
+    await db.run(
+      `INSERT INTO expense_payments (expense_id, competence_month, is_paid, updated_at)
+       VALUES (?, ?, ?, datetime('now', 'localtime'))
+       ON CONFLICT(expense_id, competence_month) DO UPDATE SET
+         is_paid = excluded.is_paid,
+         updated_at = datetime('now', 'localtime');`,
+      [id, competence_month, is_paid ? 1 : 0]
+    );
+  }
 }
 
-async function toggleExpensePaid(id, is_paid) {
+async function toggleExpensePaid(id, is_paid, competence_month = null) {
   const db = await initDatabase();
+  const paidInt = is_paid ? 1 : 0;
+
+  if (competence_month) {
+    await db.run(
+      `INSERT INTO expense_payments (expense_id, competence_month, is_paid, updated_at)
+       VALUES (?, ?, ?, datetime('now', 'localtime'))
+       ON CONFLICT(expense_id, competence_month) DO UPDATE SET
+         is_paid = excluded.is_paid,
+         updated_at = datetime('now', 'localtime');`,
+      [id, competence_month, paidInt]
+    );
+    await db.run(
+      "UPDATE expenses SET is_paid = ?, updated_at = datetime('now', 'localtime') WHERE id = ? AND competence_month = ?;",
+      [paidInt, id, competence_month]
+    );
+    return;
+  }
+
   await db.run(
     "UPDATE expenses SET is_paid = ?, updated_at = datetime('now', 'localtime') WHERE id = ?;",
-    [is_paid ? 1 : 0, id]
+    [paidInt, id]
   );
+  const exp = await db.get('SELECT competence_month FROM expenses WHERE id = ?;', [id]);
+  if (exp?.competence_month) {
+    await db.run(
+      `INSERT INTO expense_payments (expense_id, competence_month, is_paid, updated_at)
+       VALUES (?, ?, ?, datetime('now', 'localtime'))
+       ON CONFLICT(expense_id, competence_month) DO UPDATE SET
+         is_paid = excluded.is_paid,
+         updated_at = datetime('now', 'localtime');`,
+      [id, exp.competence_month, paidInt]
+    );
+  }
 }
 
-async function toggleExpensesPaid(ids, is_paid) {
+async function toggleExpensesPaid(ids, is_paid, competence_month = null) {
   if (!ids || ids.length === 0) return;
   const db = await initDatabase();
+  const paidInt = is_paid ? 1 : 0;
   const placeholders = ids.map(() => '?').join(',');
+
+  if (competence_month) {
+    await db.exec('BEGIN TRANSACTION;');
+    try {
+      for (const id of ids) {
+        await db.run(
+          `INSERT INTO expense_payments (expense_id, competence_month, is_paid, updated_at)
+           VALUES (?, ?, ?, datetime('now', 'localtime'))
+           ON CONFLICT(expense_id, competence_month) DO UPDATE SET
+             is_paid = excluded.is_paid,
+             updated_at = datetime('now', 'localtime');`,
+          [id, competence_month, paidInt]
+        );
+      }
+      await db.run(
+        `UPDATE expenses SET is_paid = ?, updated_at = datetime('now', 'localtime') WHERE id IN (${placeholders}) AND competence_month = ?;`,
+        [paidInt, ...ids, competence_month]
+      );
+      await db.exec('COMMIT;');
+    } catch (err) {
+      await db.exec('ROLLBACK;');
+      throw err;
+    }
+    return;
+  }
+
   await db.run(
     `UPDATE expenses SET is_paid = ?, updated_at = datetime('now', 'localtime') WHERE id IN (${placeholders});`,
-    [is_paid ? 1 : 0, ...ids]
+    [paidInt, ...ids]
   );
 }
 
@@ -485,8 +585,9 @@ async function getAllData() {
   const creditCards = await db.all('SELECT * FROM credit_cards;');
   const categories = await db.all('SELECT * FROM categories;');
   const expenses = await db.all('SELECT * FROM expenses;');
+  const expensePayments = await db.all('SELECT * FROM expense_payments;');
   const plannedItems = await db.all('SELECT * FROM planned_items;');
-  return { accounts, creditCards, categories, expenses, plannedItems, exportedAt: new Date().toISOString() };
+  return { accounts, creditCards, categories, expenses, expensePayments, plannedItems, exportedAt: new Date().toISOString() };
 }
 
 async function importData(data) {
@@ -494,6 +595,7 @@ async function importData(data) {
   await db.exec('BEGIN TRANSACTION;');
   try {
     await db.exec('DELETE FROM planned_items;');
+    await db.exec('DELETE FROM expense_payments;');
     await db.exec('DELETE FROM expenses;');
     await db.exec('DELETE FROM categories;');
     await db.exec('DELETE FROM credit_cards;');
@@ -522,6 +624,21 @@ async function importData(data) {
         await db.run(`INSERT INTO expenses (id, category_id, description, target_type, account_id, credit_card_id, frequency_type, amount_cents, current_installment, total_installments, due_day, is_paid, is_active, competence_month, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           [e.id, e.category_id, e.description, e.target_type, e.account_id, e.credit_card_id, e.frequency_type, e.amount_cents, e.current_installment, e.total_installments, e.due_day, e.is_paid, e.is_active !== undefined ? e.is_active : 1, e.competence_month || null, e.created_at, e.updated_at]);
       }
+    }
+    if (Array.isArray(data.expensePayments) && data.expensePayments.length) {
+      for (const ep of data.expensePayments) {
+        await db.run(
+          `INSERT OR REPLACE INTO expense_payments (expense_id, competence_month, is_paid, updated_at) VALUES (?, ?, ?, ?);`,
+          [ep.expense_id, ep.competence_month, ep.is_paid ? 1 : 0, ep.updated_at || new Date().toISOString()]
+        );
+      }
+    } else if (data.expenses?.length) {
+      await db.run(`
+        INSERT OR IGNORE INTO expense_payments (expense_id, competence_month, is_paid)
+        SELECT id, competence_month, is_paid
+        FROM expenses
+        WHERE competence_month IS NOT NULL AND competence_month != '' AND is_paid = 1;
+      `);
     }
     if (data.plannedItems?.length) {
       for (const p of data.plannedItems) {

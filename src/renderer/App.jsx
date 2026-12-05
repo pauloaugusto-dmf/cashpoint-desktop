@@ -197,6 +197,7 @@ export default function App() {
     creditCards: [],
     categories: [],
     expenses: [],
+    expensePayments: [],
     plannedItems: []
   });
 
@@ -274,6 +275,7 @@ export default function App() {
           creditCards: data.creditCards || [],
           categories: data.categories || [],
           expenses: data.expenses || [],
+          expensePayments: data.expensePayments || [],
           plannedItems: data.plannedItems || []
         });
       } else {
@@ -312,6 +314,7 @@ export default function App() {
             { id: 3, description: 'Notebook Dell', amount_cents: 45000, frequency_type: 'installment', current_installment: 3, total_installments: 10, is_active: 1, target_type: 'card', credit_card_name: 'Nubank Ultravioleta', category_name: 'Eletrônicos', category_color: '#10b981', is_paid: 0, competence_month: formatYearMonth(now), created_at: dateStr },
             { id: 4, description: 'Supermercado Mensal', amount_cents: 65000, frequency_type: 'one_time', is_active: 1, target_type: 'card', credit_card_name: 'Nubank Ultravioleta', category_name: 'Alimentação', category_color: '#f97316', is_paid: 0, competence_month: formatYearMonth(now), created_at: dateStr }
           ],
+          expensePayments: [],
           plannedItems: [
             { id: 1, name: 'Consertar teto da casa', estimated_amount_cents: 280000, priority: 'urgent', category_id: 3, category_name: 'Moradia & Contas', category_color: '#3b82f6', notes: 'Orçamento médio com material e mão de obra' },
             { id: 2, name: 'Smart TV 55" 4K', estimated_amount_cents: 320000, priority: 'medium', category_id: 9, category_name: 'Compras & Eletrônicos', category_color: '#6366f1', notes: 'Aguardar promoção ou cashback' },
@@ -356,11 +359,30 @@ export default function App() {
     return list;
   }, []);
 
+  // Mapa de pagamentos por (expense_id, YYYY-MM)
+  const expensePaymentsMap = useMemo(() => {
+    const map = new Map();
+    for (const p of overview.expensePayments || []) {
+      map.set(`${p.expense_id}:${p.competence_month}`, p.is_paid ? 1 : 0);
+    }
+    return map;
+  }, [overview.expensePayments]);
+
   // Despesas ativas e projetadas para o mês selecionado
   const monthExpenses = useMemo(() => {
     const list = [];
     const targetYear = targetDate.getFullYear();
     const targetMonth = targetDate.getMonth();
+    const targetYearMonth = formatYearMonth(targetDate);
+
+    const resolvePaidForMonth = (exp, diffMonths) => {
+      const key = `${exp.id}:${targetYearMonth}`;
+      if (expensePaymentsMap.has(key)) {
+        return expensePaymentsMap.get(key);
+      }
+      if (diffMonths === 0) return exp.is_paid ? 1 : 0;
+      return monthOffset < 0 ? 1 : 0;
+    };
 
     for (const exp of overview.expenses) {
       // Ignora despesas canceladas/pausadas
@@ -374,7 +396,7 @@ export default function App() {
         if (diffMonths >= 0) {
           list.push({
             ...exp,
-            is_paid: diffMonths === 0 ? exp.is_paid : (monthOffset < 0 ? 1 : 0),
+            is_paid: resolvePaidForMonth(exp, diffMonths),
             is_projected: monthOffset !== 0
           });
         }
@@ -391,7 +413,7 @@ export default function App() {
             list.push({
               ...exp,
               current_installment: projected,
-              is_paid: diffMonths === 0 ? exp.is_paid : (monthOffset < 0 ? 1 : 0),
+              is_paid: resolvePaidForMonth(exp, diffMonths),
               is_projected: monthOffset !== 0
             });
           }
@@ -401,13 +423,14 @@ export default function App() {
         if (diffMonths === 0) {
           list.push({
             ...exp,
+            is_paid: resolvePaidForMonth(exp, diffMonths),
             is_projected: monthOffset !== 0
           });
         }
       }
     }
     return list;
-  }, [overview.expenses, targetDate, monthOffset]);
+  }, [overview.expenses, expensePaymentsMap, targetDate, monthOffset]);
 
   // Totais calculados para o Mês Selecionado
   const totalBalanceCents = useMemo(() => {
@@ -1282,23 +1305,26 @@ export default function App() {
   };
 
   const handleOpenEditExpense = (exp) => {
-    setEditingExpense(exp);
-    const comp = getExpenseCompetence(exp);
-    const compStr = exp.competence_month || `${comp.year}-${String(comp.monthIndex + 1).padStart(2, '0')}`;
-    const reais = ((exp.amount_cents || 0) / 100).toFixed(2).replace('.', ',');
+    const baseExp = overview.expenses.find(e => e.id === exp.id) || exp;
+    setEditingExpense(baseExp);
+    const comp = getExpenseCompetence(baseExp);
+    const compStr = baseExp.competence_month || `${comp.year}-${String(comp.monthIndex + 1).padStart(2, '0')}`;
+    const basePaidKey = `${baseExp.id}:${compStr}`;
+    const baseIsPaid = expensePaymentsMap.has(basePaidKey) ? !!expensePaymentsMap.get(basePaidKey) : !!baseExp.is_paid;
+    const reais = ((baseExp.amount_cents || 0) / 100).toFixed(2).replace('.', ',');
     setExpenseForm({
-      description: exp.description || '',
+      description: baseExp.description || '',
       amount_reais: reais,
       amount_mode: 'installment',
-      target_type: exp.target_type || 'card',
-      account_id: exp.account_id ? String(exp.account_id) : '',
-      credit_card_id: exp.credit_card_id ? String(exp.credit_card_id) : '',
-      category_id: exp.category_id ? String(exp.category_id) : '',
-      frequency_type: exp.frequency_type || 'one_time',
-      current_installment: exp.current_installment || 1,
-      total_installments: exp.total_installments || 1,
-      due_day: exp.due_day || 10,
-      is_paid: !!exp.is_paid,
+      target_type: baseExp.target_type || 'card',
+      account_id: baseExp.account_id ? String(baseExp.account_id) : '',
+      credit_card_id: baseExp.credit_card_id ? String(baseExp.credit_card_id) : '',
+      category_id: baseExp.category_id ? String(baseExp.category_id) : '',
+      frequency_type: baseExp.frequency_type || 'one_time',
+      current_installment: baseExp.current_installment || 1,
+      total_installments: baseExp.total_installments || 1,
+      due_day: baseExp.due_day || 10,
+      is_paid: baseIsPaid,
       competence_month: compStr
     });
     setShowExpenseModal(true);
@@ -1396,26 +1422,29 @@ export default function App() {
   };
 
   const handleTogglePaid = async (expense) => {
-    const comp = getExpenseCompetence(expense);
-    const targetYear = targetDate.getFullYear();
-    const targetMonth = targetDate.getMonth();
-    const diffMonths = (targetYear - comp.year) * 12 + (targetMonth - comp.monthIndex);
-
-    // Se estiver visualizando uma projeção futura
-    if (diffMonths > 0) {
-      toast.info('Esta parcela é uma projeção futura. O pagamento é controlado no mês de competência.');
-      return;
-    }
+    const targetYearMonth = formatYearMonth(targetDate);
 
     try {
       const nextStatus = !expense.is_paid;
+      const paidInt = nextStatus ? 1 : 0;
       if (window.api?.toggleExpensePaid) {
-        await window.api.toggleExpensePaid(expense.id, nextStatus);
+        await window.api.toggleExpensePaid(expense.id, nextStatus, targetYearMonth);
       } else {
-        setOverview(prev => ({
-          ...prev,
-          expenses: prev.expenses.map(e => e.id === expense.id ? { ...e, is_paid: nextStatus ? 1 : 0 } : e)
-        }));
+        setOverview(prev => {
+          const payments = (prev.expensePayments || []).filter(
+            p => !(p.expense_id === expense.id && p.competence_month === targetYearMonth)
+          );
+          payments.push({ expense_id: expense.id, competence_month: targetYearMonth, is_paid: paidInt });
+          return {
+            ...prev,
+            expensePayments: payments,
+            expenses: prev.expenses.map(e =>
+              e.id === expense.id && e.competence_month === targetYearMonth
+                ? { ...e, is_paid: paidInt }
+                : e
+            )
+          };
+        });
       }
       toast.success(nextStatus ? 'Marcada como paga' : 'Marcada como pendente');
       loadData();
@@ -1425,31 +1454,36 @@ export default function App() {
   };
 
   const handleToggleCardPaid = async (cardId, cardExpenses) => {
-    const targetYear = targetDate.getFullYear();
-    const targetMonth = targetDate.getMonth();
-    const now = new Date();
-    const diffMonths = (targetYear - now.getFullYear()) * 12 + (targetMonth - now.getMonth());
-
-    if (diffMonths > 0) {
-      toast.info('Esta fatura é uma projeção futura. O pagamento é controlado no mês de competência.');
-      return;
-    }
-
     if (!cardExpenses || cardExpenses.length === 0) return;
 
+    const targetYearMonth = formatYearMonth(targetDate);
     // Se todos estiverem pagos, marca como pendente; se houver pendente, marca todos como pagos
     const allPaid = cardExpenses.every(e => e.is_paid === 1);
     const nextStatus = !allPaid;
+    const paidInt = nextStatus ? 1 : 0;
     const expenseIds = cardExpenses.map(e => e.id);
 
     try {
       if (window.api?.toggleExpensesPaid) {
-        await window.api.toggleExpensesPaid(expenseIds, nextStatus);
+        await window.api.toggleExpensesPaid(expenseIds, nextStatus, targetYearMonth);
       } else {
-        setOverview(prev => ({
-          ...prev,
-          expenses: prev.expenses.map(e => expenseIds.includes(e.id) ? { ...e, is_paid: nextStatus ? 1 : 0 } : e)
-        }));
+        setOverview(prev => {
+          const payments = (prev.expensePayments || []).filter(
+            p => !(expenseIds.includes(p.expense_id) && p.competence_month === targetYearMonth)
+          );
+          for (const id of expenseIds) {
+            payments.push({ expense_id: id, competence_month: targetYearMonth, is_paid: paidInt });
+          }
+          return {
+            ...prev,
+            expensePayments: payments,
+            expenses: prev.expenses.map(e =>
+              expenseIds.includes(e.id) && e.competence_month === targetYearMonth
+                ? { ...e, is_paid: paidInt }
+                : e
+            )
+          };
+        });
       }
       const card = overview.creditCards.find(c => c.id === cardId);
       const cardName = card?.name || 'Cartão';
@@ -3249,9 +3283,7 @@ export default function App() {
                                     onClick={() => handleToggleCardPaid(exp.credit_card_id, exp.items)}
                                     className="text-gray-500 hover:text-emerald-400 transition-colors"
                                     title={
-                                      monthOffset !== 0
-                                        ? 'Navegação de projeção (marcação feita no Mês Atual)'
-                                        : exp.is_paid
+                                      exp.is_paid
                                         ? 'Fatura paga (clique para marcar todas as compras como pendentes)'
                                         : 'Marcar fatura completa como paga'
                                     }
@@ -3439,9 +3471,7 @@ export default function App() {
                                 disabled={exp.is_active === 0}
                                 className="text-gray-500 hover:text-emerald-400 transition-colors disabled:cursor-not-allowed"
                                 title={
-                                  monthOffset !== 0
-                                    ? 'Navegação de projeção (marcação feita no Mês Atual)'
-                                    : exp.is_paid
+                                  exp.is_paid
                                     ? 'Marcar como pendente'
                                     : 'Marcar como paga'
                                 }

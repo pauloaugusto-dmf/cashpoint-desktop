@@ -27,8 +27,8 @@ contextBridge.exposeInMainWorld('api', {
   getExpenses: () => ipcRenderer.invoke('expenses:get'),
   addExpense: (expense) => ipcRenderer.invoke('expenses:add', expense),
   updateExpense: (id, expense) => ipcRenderer.invoke('expenses:update', id, expense),
-  toggleExpensePaid: (id, isPaid) => ipcRenderer.invoke('expenses:togglePaid', id, isPaid),
-  toggleExpensesPaid: (ids, isPaid) => ipcRenderer.invoke('expenses:toggleMultiplePaid', ids, isPaid),
+  toggleExpensePaid: (id, isPaid, competenceMonth) => ipcRenderer.invoke('expenses:togglePaid', id, isPaid, competenceMonth),
+  toggleExpensesPaid: (ids, isPaid, competenceMonth) => ipcRenderer.invoke('expenses:toggleMultiplePaid', ids, isPaid, competenceMonth),
   toggleExpenseActive: (id, isActive) => ipcRenderer.invoke('expenses:toggleActive', id, isActive),
   deleteExpense: (id) => ipcRenderer.invoke('expenses:delete', id),
 

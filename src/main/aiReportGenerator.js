@@ -62,11 +62,20 @@ function diffMonthsBetween(targetYear, targetMonthIndex, comp) {
   return (targetYear - comp.year) * 12 + (targetMonthIndex - comp.monthIndex);
 }
 
-function getExpensesForMonth(expenses, targetYear, targetMonthIndex, referenceYear, referenceMonthIndex) {
+function getExpensesForMonth(expenses, targetYear, targetMonthIndex, referenceYear, referenceMonthIndex, paymentsMap = null) {
   const list = [];
   const isPastRelativeToRef =
     targetYear < referenceYear ||
     (targetYear === referenceYear && targetMonthIndex < referenceMonthIndex);
+  const targetMonthStr = formatYearMonth(targetYear, targetMonthIndex);
+
+  const resolvePaid = (exp, diff) => {
+    if (paymentsMap) {
+      const key = `${exp.id}:${targetMonthStr}`;
+      if (paymentsMap.has(key)) return paymentsMap.get(key);
+    }
+    return diff === 0 ? (exp.is_paid ? 1 : 0) : (isPastRelativeToRef ? 1 : 0);
+  };
 
   for (const exp of expenses) {
     if (exp.is_active === 0) continue;
@@ -78,7 +87,7 @@ function getExpensesForMonth(expenses, targetYear, targetMonthIndex, referenceYe
       if (diff >= 0) {
         list.push({
           ...exp,
-          is_paid: diff === 0 ? exp.is_paid : (isPastRelativeToRef ? 1 : 0),
+          is_paid: resolvePaid(exp, diff),
         });
       }
     } else if (exp.frequency_type === 'installment') {
@@ -90,13 +99,16 @@ function getExpensesForMonth(expenses, targetYear, targetMonthIndex, referenceYe
           list.push({
             ...exp,
             current_installment: projected,
-            is_paid: diff === 0 ? exp.is_paid : (isPastRelativeToRef ? 1 : 0),
+            is_paid: resolvePaid(exp, diff),
           });
         }
       }
     } else if (exp.frequency_type === 'one_time') {
       if (diff === 0) {
-        list.push({ ...exp });
+        list.push({
+          ...exp,
+          is_paid: resolvePaid(exp, diff),
+        });
       }
     }
   }
@@ -167,6 +179,10 @@ function generateAiFinancialReport(overview, options = {}) {
   const creditCards = overview?.creditCards || [];
   const expenses = overview?.expenses || [];
   const plannedItems = overview?.plannedItems || [];
+  const paymentsMap = new Map();
+  for (const p of overview?.expensePayments || []) {
+    paymentsMap.set(`${p.expense_id}:${p.competence_month}`, p.is_paid ? 1 : 0);
+  }
 
   const monthlyIncomeCents =
     typeof options.monthlyIncomeCents === 'number' && options.monthlyIncomeCents > 0
@@ -176,7 +192,7 @@ function generateAiFinancialReport(overview, options = {}) {
   const notes = (options.notes || '').trim();
 
   // Despesas ativas no mês de referência
-  const currentMonthExpenses = getExpensesForMonth(expenses, refYear, refMonthIndex, refYear, refMonthIndex);
+  const currentMonthExpenses = getExpensesForMonth(expenses, refYear, refMonthIndex, refYear, refMonthIndex, paymentsMap);
 
   // KPIs principais
   const totalBalanceCents = accounts.reduce((sum, a) => sum + (a.balance_cents || 0), 0);
@@ -244,7 +260,7 @@ function generateAiFinancialReport(overview, options = {}) {
   let monthsWithExpensesCount = 0;
 
   for (const hm of historicalMonths) {
-    const mExps = getExpensesForMonth(expenses, hm.year, hm.monthIndex, refYear, refMonthIndex);
+    const mExps = getExpensesForMonth(expenses, hm.year, hm.monthIndex, refYear, refMonthIndex, paymentsMap);
     const total = mExps.reduce((s, e) => s + (e.amount_cents || 0), 0);
     const rec = mExps
       .filter((e) => e.frequency_type === 'recurring')
@@ -347,7 +363,7 @@ function generateAiFinancialReport(overview, options = {}) {
     const y = d.getFullYear();
     const m = d.getMonth();
     const label = formatYearMonth(y, m);
-    const mExps = getExpensesForMonth(expenses, y, m, refYear, refMonthIndex);
+    const mExps = getExpensesForMonth(expenses, y, m, refYear, refMonthIndex, paymentsMap);
 
     const recCents = mExps
       .filter((e) => e.frequency_type === 'recurring')
