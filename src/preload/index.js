@@ -38,6 +38,10 @@ contextBridge.exposeInMainWorld('api', {
   updatePlannedItem: (id, item) => ipcRenderer.invoke('plannedItems:update', id, item),
   deletePlannedItem: (id) => ipcRenderer.invoke('plannedItems:delete', id),
 
+  // App Settings
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  setSetting: (key, value) => ipcRenderer.invoke('settings:set', key, value),
+
   // Backup & Restore
   exportData: () => ipcRenderer.invoke('data:export'),
   importData: () => ipcRenderer.invoke('data:import'),

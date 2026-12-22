@@ -154,6 +154,15 @@ async function initDatabase() {
     );
   `);
 
+  // App Settings (configurações gerais, como salário mensal)
+  await dbInstance.exec(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+  `);
+
   return dbInstance;
 }
 
@@ -197,7 +206,13 @@ async function getOverview() {
       p.created_at DESC;
   `);
 
-  return { accounts, creditCards, categories, expenses, expensePayments, plannedItems };
+  const settingsRows = await db.all('SELECT key, value FROM app_settings;');
+  const settings = {};
+  for (const row of settingsRows) {
+    settings[row.key] = row.value;
+  }
+
+  return { accounts, creditCards, categories, expenses, expensePayments, plannedItems, settings };
 }
 
 // Accounts
@@ -578,6 +593,31 @@ async function deletePlannedItem(id) {
   await db.run('DELETE FROM planned_items WHERE id = ?;', [id]);
 }
 
+// App Settings
+async function getSettings() {
+  const db = await initDatabase();
+  const rows = await db.all('SELECT key, value FROM app_settings;');
+  const settings = {};
+  for (const row of rows) {
+    settings[row.key] = row.value;
+  }
+  return settings;
+}
+
+async function setSetting(key, value) {
+  const db = await initDatabase();
+  const strValue = value === null || value === undefined ? '' : String(value);
+  await db.run(
+    `INSERT INTO app_settings (key, value, updated_at)
+     VALUES (?, ?, datetime('now', 'localtime'))
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       updated_at = datetime('now', 'localtime');`,
+    [key, strValue]
+  );
+  return { key, value: strValue };
+}
+
 // Backup & Restore
 async function getAllData() {
   const db = await initDatabase();
@@ -587,13 +627,15 @@ async function getAllData() {
   const expenses = await db.all('SELECT * FROM expenses;');
   const expensePayments = await db.all('SELECT * FROM expense_payments;');
   const plannedItems = await db.all('SELECT * FROM planned_items;');
-  return { accounts, creditCards, categories, expenses, expensePayments, plannedItems, exportedAt: new Date().toISOString() };
+  const appSettings = await db.all('SELECT * FROM app_settings;');
+  return { accounts, creditCards, categories, expenses, expensePayments, plannedItems, appSettings, exportedAt: new Date().toISOString() };
 }
 
 async function importData(data) {
   const db = await initDatabase();
   await db.exec('BEGIN TRANSACTION;');
   try {
+    await db.exec('DELETE FROM app_settings;');
     await db.exec('DELETE FROM planned_items;');
     await db.exec('DELETE FROM expense_payments;');
     await db.exec('DELETE FROM expenses;');
@@ -647,6 +689,16 @@ async function importData(data) {
           [p.id, p.category_id || null, p.name, Math.max(0, p.estimated_amount_cents || 0), validPriority, p.notes || null, p.created_at, p.updated_at]);
       }
     }
+    if (Array.isArray(data.appSettings) && data.appSettings.length) {
+      for (const s of data.appSettings) {
+        if (s?.key) {
+          await db.run(
+            `INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?);`,
+            [s.key, s.value ?? '', s.updated_at || new Date().toISOString()]
+          );
+        }
+      }
+    }
     await db.exec('COMMIT;');
     return true;
   } catch (err) {
@@ -681,6 +733,8 @@ module.exports = {
   addPlannedItem,
   updatePlannedItem,
   deletePlannedItem,
+  getSettings,
+  setSetting,
   getAllData,
   importData
 };

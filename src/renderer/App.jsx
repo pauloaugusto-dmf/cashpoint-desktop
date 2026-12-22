@@ -191,6 +191,15 @@ export default function App() {
   const [plannedSearchFilter, setPlannedSearchFilter] = useState('');
   const [plannedSort, setPlannedSort] = useState('priority'); // 'priority' | 'amount_desc' | 'amount_asc' | 'name'
 
+  // Estados para Projeção de Saldo (Salário + Reserva - Dívidas)
+  const [salaryInputReais, setSalaryInputReais] = useState('');
+  const [editingSalary, setEditingSalary] = useState(false);
+  const [includeCurrentMonthSalary, setIncludeCurrentMonthSalary] = useState(false);
+  const [projectionTargetYear, setProjectionTargetYear] = useState(() => new Date().getFullYear() + 1);
+  const [projectionTargetMonth, setProjectionTargetMonth] = useState(11); // 11 = Dezembro do ano que vem
+  const [hoveredProjectionMonth, setHoveredProjectionMonth] = useState(null);
+  const [selectedProjectionMonth, setSelectedProjectionMonth] = useState(null);
+
   const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState({
     accounts: [],
@@ -198,7 +207,8 @@ export default function App() {
     categories: [],
     expenses: [],
     expensePayments: [],
-    plannedItems: []
+    plannedItems: [],
+    settings: {}
   });
 
   // Modais
@@ -270,18 +280,31 @@ export default function App() {
     try {
       if (window.api?.getOverview) {
         const data = await window.api.getOverview();
+        const loadedSettings = data.settings || {};
         setOverview({
           accounts: data.accounts || [],
           creditCards: data.creditCards || [],
           categories: data.categories || [],
           expenses: data.expenses || [],
           expensePayments: data.expensePayments || [],
-          plannedItems: data.plannedItems || []
+          plannedItems: data.plannedItems || [],
+          settings: loadedSettings
         });
+        const savedSalaryCents = parseInt(loadedSettings.monthly_salary_cents || '0', 10) || 0;
+        if (savedSalaryCents > 0) {
+          setSalaryInputReais((savedSalaryCents / 100).toFixed(2).replace('.', ','));
+        }
       } else {
         // Fallback mockup
         const now = new Date();
         const dateStr = now.toISOString().split('T')[0];
+        let mockSalary = '500000';
+        try {
+          const localSal = localStorage.getItem('cashpoint_monthly_salary_cents');
+          if (localSal !== null) mockSalary = localSal;
+        } catch {
+          // ignora
+        }
         setOverview({
           accounts: [
             { id: 1, name: 'Nubank Principal', balance_cents: 350050 },
@@ -319,8 +342,13 @@ export default function App() {
             { id: 1, name: 'Consertar teto da casa', estimated_amount_cents: 280000, priority: 'urgent', category_id: 3, category_name: 'Moradia & Contas', category_color: '#3b82f6', notes: 'Orçamento médio com material e mão de obra' },
             { id: 2, name: 'Smart TV 55" 4K', estimated_amount_cents: 320000, priority: 'medium', category_id: 9, category_name: 'Compras & Eletrônicos', category_color: '#6366f1', notes: 'Aguardar promoção ou cashback' },
             { id: 3, name: 'Colocar forro na sala', estimated_amount_cents: 450000, priority: 'high', category_id: 3, category_name: 'Moradia & Contas', category_color: '#3b82f6', notes: 'Forro de gesso com iluminação embutida' }
-          ]
+          ],
+          settings: { monthly_salary_cents: mockSalary }
         });
+        const mockCents = parseInt(mockSalary || '0', 10) || 0;
+        if (mockCents > 0) {
+          setSalaryInputReais((mockCents / 100).toFixed(2).replace('.', ','));
+        }
       }
     } catch (err) {
       console.error('Erro ao carregar dados:', err);
@@ -1587,6 +1615,12 @@ export default function App() {
 
   // Exportação para IA (.md)
   const handleOpenAiExportModal = () => {
+    if (!aiExportForm.monthly_income_reais?.trim() && monthlySalaryCents > 0) {
+      setAiExportForm(prev => ({
+        ...prev,
+        monthly_income_reais: (monthlySalaryCents / 100).toFixed(2).replace('.', ',')
+      }));
+    }
     setShowAiExportModal(true);
   };
 
@@ -2246,6 +2280,532 @@ export default function App() {
     );
   };
 
+  // Salário mensal salvo nas configurações (em centavos)
+  const monthlySalaryCents = useMemo(() => {
+    const raw = overview.settings?.monthly_salary_cents;
+    const parsed = parseInt(raw || '0', 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }, [overview.settings]);
+
+  const handleSaveSalary = async (e) => {
+    if (e) e.preventDefault();
+    const cents = Math.max(0, parseBRLInputToCents(salaryInputReais));
+    try {
+      if (window.api?.setSetting) {
+        await window.api.setSetting('monthly_salary_cents', String(cents));
+      } else {
+        try {
+          localStorage.setItem('cashpoint_monthly_salary_cents', String(cents));
+        } catch {
+          // ignora
+        }
+      }
+      setOverview(prev => ({
+        ...prev,
+        settings: {
+          ...(prev.settings || {}),
+          monthly_salary_cents: String(cents)
+        }
+      }));
+      setSalaryInputReais(cents > 0 ? (cents / 100).toFixed(2).replace('.', ',') : '');
+      setEditingSalary(false);
+      toast.success(cents > 0 ? `Salário mensal salvo: ${formatBRL(cents)}` : 'Salário mensal removido');
+    } catch (err) {
+      console.error('Erro ao salvar salário:', err);
+      toast.error('Erro ao salvar salário mensal');
+    }
+  };
+
+  const handleSetProjectionPreset = (preset) => {
+    const now = new Date();
+    let targetDateObj;
+    if (preset === 'dec_next_year') {
+      targetDateObj = new Date(now.getFullYear() + 1, 11, 1);
+    } else if (preset === 'dec_this_year') {
+      targetDateObj = new Date(now.getFullYear(), 11, 1);
+      if (targetDateObj < new Date(now.getFullYear(), now.getMonth(), 1)) {
+        targetDateObj = new Date(now.getFullYear() + 1, 11, 1);
+      }
+    } else {
+      const monthsAhead = Number(preset) || 12;
+      targetDateObj = new Date(now.getFullYear(), now.getMonth() + monthsAhead, 1);
+    }
+    setProjectionTargetYear(targetDateObj.getFullYear());
+    setProjectionTargetMonth(targetDateObj.getMonth());
+    setSelectedProjectionMonth(null);
+  };
+
+  // Projeção de Saldo Mês a Mês (Reserva + Salário Mensal - Despesas/Dívidas conforme vão sendo quitadas)
+  const balanceProjection = useMemo(() => {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonthIdx = now.getMonth();
+
+    const rawDiff = (projectionTargetYear - currentYear) * 12 + (projectionTargetMonth - currentMonthIdx);
+    const horizonMonths = Math.max(0, Math.min(60, rawDiff));
+
+    const resolvePaidFor = (exp, yearMonthStr, diffMonths) => {
+      const key = `${exp.id}:${yearMonthStr}`;
+      if (expensePaymentsMap.has(key)) {
+        return expensePaymentsMap.get(key) === 1;
+      }
+      return diffMonths === 0 ? Boolean(exp.is_paid) : false;
+    };
+
+    const computeRemainingInstallmentDebtAfter = (year, monthIndex) => {
+      let remainingDebt = 0;
+      for (const exp of overview.expenses) {
+        if (exp.is_active === 0 || exp.frequency_type !== 'installment') continue;
+        const comp = getExpenseCompetence(exp);
+        const diff = (year - comp.year) * 12 + (monthIndex - comp.monthIndex);
+        const total = exp.total_installments || 1;
+        const baseInstallment = exp.current_installment || 1;
+        const amt = exp.amount_cents || 0;
+
+        if (diff < 0) {
+          const remainingCount = Math.max(0, total - baseInstallment + 1);
+          for (let j = 0; j < remainingCount; j++) {
+            const fd = new Date(comp.year, comp.monthIndex + j, 1);
+            const fym = formatYearMonth(fd);
+            if (!resolvePaidFor(exp, fym, j)) {
+              remainingDebt += amt;
+            }
+          }
+        } else {
+          const projectedInMonth = baseInstallment + diff;
+          const remainingCount = Math.max(0, total - projectedInMonth);
+          for (let j = 1; j <= remainingCount; j++) {
+            const fd = new Date(year, monthIndex + j, 1);
+            const fym = formatYearMonth(fd);
+            if (!resolvePaidFor(exp, fym, diff + j)) {
+              remainingDebt += amt;
+            }
+          }
+        }
+      }
+      return remainingDebt;
+    };
+
+    let runningReserveCents = totalBalanceCents;
+    let totalSalaryInflowCents = 0;
+    let totalExpensesOutflowCents = 0;
+    let debtFreeMonth = null;
+    const months = [];
+
+    const initialInstallmentDebtCents = (() => {
+      let sum = 0;
+      for (const exp of overview.expenses) {
+        if (exp.is_active === 0 || exp.frequency_type !== 'installment') continue;
+        const comp = getExpenseCompetence(exp);
+        const diff = (currentYear - comp.year) * 12 + (currentMonthIdx - comp.monthIndex);
+        const total = exp.total_installments || 1;
+        const baseInstallment = exp.current_installment || 1;
+        const amt = exp.amount_cents || 0;
+        const startOffset = diff < 0 ? 0 : diff;
+        const remainingCount = Math.max(0, total - (baseInstallment + startOffset) + 1);
+        for (let j = 0; j < remainingCount; j++) {
+          const fd = new Date(comp.year, comp.monthIndex + startOffset + j, 1);
+          const fym = formatYearMonth(fd);
+          if (!resolvePaidFor(exp, fym, startOffset + j)) {
+            sum += amt;
+          }
+        }
+      }
+      return sum;
+    })();
+
+    for (let k = 0; k <= horizonMonths; k++) {
+      const d = new Date(currentYear, currentMonthIdx + k, 1);
+      const year = d.getFullYear();
+      const monthIndex = d.getMonth();
+      const yearMonth = formatYearMonth(d);
+
+      let totalExpensesCents = 0;
+      let unpaidExpensesCents = 0;
+      let recurringCents = 0;
+      let installmentCents = 0;
+      let oneTimeCents = 0;
+      const endingInstallments = [];
+
+      for (const exp of overview.expenses) {
+        if (exp.is_active === 0) continue;
+        const comp = getExpenseCompetence(exp);
+        const diffMonths = (year - comp.year) * 12 + (monthIndex - comp.monthIndex);
+
+        let isIncluded = false;
+        let isLastInstallment = false;
+
+        if (exp.frequency_type === 'recurring') {
+          if (diffMonths >= 0) isIncluded = true;
+        } else if (exp.frequency_type === 'installment') {
+          if (diffMonths >= 0) {
+            const total = exp.total_installments || 1;
+            const baseInstallment = exp.current_installment || 1;
+            const projected = baseInstallment + diffMonths;
+            if (projected <= total) {
+              isIncluded = true;
+              if (projected === total) isLastInstallment = true;
+            }
+          }
+        } else if (exp.frequency_type === 'one_time') {
+          if (diffMonths === 0) isIncluded = true;
+        }
+
+        if (isIncluded) {
+          const amt = exp.amount_cents || 0;
+          const isPaid = resolvePaidFor(exp, yearMonth, diffMonths);
+          totalExpensesCents += amt;
+
+          if (!isPaid) {
+            unpaidExpensesCents += amt;
+            if (exp.frequency_type === 'recurring') recurringCents += amt;
+            if (exp.frequency_type === 'installment') installmentCents += amt;
+            if (exp.frequency_type === 'one_time') oneTimeCents += amt;
+          }
+
+          if (isLastInstallment) {
+            endingInstallments.push({
+              id: exp.id,
+              description: exp.description,
+              amount_cents: amt
+            });
+          }
+        }
+      }
+
+      const salaryCents = (k === 0 && !includeCurrentMonthSalary) ? 0 : monthlySalaryCents;
+      const netFlowCents = salaryCents - unpaidExpensesCents;
+      runningReserveCents += netFlowCents;
+
+      totalSalaryInflowCents += salaryCents;
+      totalExpensesOutflowCents += unpaidExpensesCents;
+
+      const remainingInstallmentDebtCents = computeRemainingInstallmentDebtAfter(year, monthIndex);
+      const projectedNetWorthCents = runningReserveCents - remainingInstallmentDebtCents;
+
+      const rawShort = d.toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '');
+      const shortLabel = rawShort.charAt(0).toUpperCase() + rawShort.slice(1);
+      const rawFull = d.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+      const fullLabel = rawFull.charAt(0).toUpperCase() + rawFull.slice(1);
+
+      const monthObj = {
+        index: k,
+        offsetFromNow: k,
+        year,
+        monthIndex,
+        yearMonth,
+        shortLabel,
+        shortWithYear: `${shortLabel}/${String(year).slice(2)}`,
+        fullLabel,
+        isCurrent: k === 0,
+        salaryCents,
+        totalExpensesCents,
+        unpaidExpensesCents,
+        recurringCents,
+        installmentCents,
+        oneTimeCents,
+        netFlowCents,
+        projectedReserveCents: runningReserveCents,
+        remainingInstallmentDebtCents,
+        projectedNetWorthCents,
+        endingInstallments
+      };
+
+      if (initialInstallmentDebtCents > 0 && debtFreeMonth === null && remainingInstallmentDebtCents === 0) {
+        debtFreeMonth = monthObj;
+      }
+
+      months.push(monthObj);
+    }
+
+    const firstMonth = months[0] || null;
+    const targetMonth = months[months.length - 1] || null;
+    const averageMonthlyNetFlowCents = months.length > 0
+      ? Math.round((totalSalaryInflowCents - totalExpensesOutflowCents) / months.length)
+      : 0;
+    const reserveDeltaCents = targetMonth ? targetMonth.projectedReserveCents - totalBalanceCents : 0;
+
+    return {
+      horizonMonths,
+      months,
+      firstMonth,
+      targetMonth,
+      initialInstallmentDebtCents,
+      totalSalaryInflowCents,
+      totalExpensesOutflowCents,
+      averageMonthlyNetFlowCents,
+      reserveDeltaCents,
+      debtFreeMonth
+    };
+  }, [
+    overview.expenses,
+    expensePaymentsMap,
+    totalBalanceCents,
+    monthlySalaryCents,
+    includeCurrentMonthSalary,
+    projectionTargetYear,
+    projectionTargetMonth
+  ]);
+
+  // Gráfico SVG Interativo da Projeção de Saldo (Dinheiro Guardado vs Saldo Líquido)
+  const renderBalanceProjectionChart = () => {
+    const { months } = balanceProjection;
+    if (!months || months.length === 0) return null;
+
+    const width = 880;
+    const height = 300;
+    const marginLeft = 82;
+    const marginRight = 35;
+    const marginTop = 28;
+    const marginBottom = 46;
+    const chartW = width - marginLeft - marginRight;
+    const chartH = height - marginTop - marginBottom;
+
+    const allValues = months.flatMap(m => [m.projectedReserveCents, m.projectedNetWorthCents]);
+    const rawMin = Math.min(0, ...allValues);
+    const rawMax = Math.max(10000, ...allValues);
+    const span = Math.max(10000, rawMax - rawMin);
+    const minAxis = rawMin < 0 ? Math.floor((rawMin - span * 0.1) / 10000) * 10000 : 0;
+    const maxAxis = Math.ceil((rawMax + span * 0.12) / 10000) * 10000;
+    const range = Math.max(10000, maxAxis - minAxis);
+
+    const count = months.length;
+    const getX = (idx) => count === 1 ? marginLeft + chartW / 2 : marginLeft + (idx / (count - 1)) * chartW;
+    const getY = (cents) => marginTop + (1 - (cents - minAxis) / range) * chartH;
+
+    const reservePts = months.map((m, idx) => ({ x: getX(idx), y: getY(m.projectedReserveCents), m }));
+    const netWorthPts = months.map((m, idx) => ({ x: getX(idx), y: getY(m.projectedNetWorthCents), m }));
+
+    const buildLinePath = (pts) => {
+      if (pts.length === 0) return '';
+      if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
+      let d = `M ${pts[0].x} ${pts[0].y}`;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p0 = pts[i === 0 ? i : i - 1];
+        const p1 = pts[i];
+        const p2 = pts[i + 1];
+        const p3 = pts[i + 2 < pts.length ? i + 2 : i + 1];
+        const cp1x = p1.x + (p2.x - p0.x) / 6;
+        const cp1y = p1.y + (p2.y - p0.y) / 6;
+        const cp2x = p2.x - (p3.x - p1.x) / 6;
+        const cp2y = p2.y - (p3.y - p1.y) / 6;
+        d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
+      }
+      return d;
+    };
+
+    const reserveLine = buildLinePath(reservePts);
+    const netWorthLine = buildLinePath(netWorthPts);
+    const zeroY = getY(0);
+    const baseY = marginTop + chartH;
+    const reserveArea = reservePts.length > 1
+      ? `${reserveLine} L ${reservePts[reservePts.length - 1].x} ${baseY} L ${reservePts[0].x} ${baseY} Z`
+      : '';
+
+    const yLevels = [0, 0.25, 0.5, 0.75, 1.0];
+    const activeMonthObj = hoveredProjectionMonth !== null
+      ? months[hoveredProjectionMonth]
+      : (selectedProjectionMonth || null);
+
+    const labelStep = count > 36 ? 6 : count > 24 ? 4 : count > 14 ? 2 : 1;
+
+    return (
+      <div className="relative w-full overflow-hidden select-none">
+        <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto overflow-visible">
+          <defs>
+            <linearGradient id="projReserveArea" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#10b981" stopOpacity="0.30" />
+              <stop offset="80%" stopColor="#059669" stopOpacity="0.06" />
+              <stop offset="100%" stopColor="#059669" stopOpacity="0.0" />
+            </linearGradient>
+            <filter id="projGlow" x="-20%" y="-20%" width="140%" height="140%">
+              <feDropShadow dx="0" dy="2" stdDeviation="3" floodColor="#10b981" floodOpacity="0.45" />
+            </filter>
+          </defs>
+
+          {/* Gridlines Y */}
+          {yLevels.map((lvl) => {
+            const val = Math.round(minAxis + range * lvl);
+            const y = getY(val);
+            return (
+              <g key={lvl}>
+                <line
+                  x1={marginLeft}
+                  y1={y}
+                  x2={width - marginRight}
+                  y2={y}
+                  stroke="rgba(255, 255, 255, 0.06)"
+                  strokeDasharray="4 4"
+                />
+                <text
+                  x={marginLeft - 10}
+                  y={y + 3.5}
+                  textAnchor="end"
+                  className="text-[10px] fill-gray-500 font-mono font-medium"
+                >
+                  {formatBRL(val)}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Linha de Zero (se houver valores negativos) */}
+          {minAxis < 0 && (
+            <line
+              x1={marginLeft}
+              y1={zeroY}
+              x2={width - marginRight}
+              y2={zeroY}
+              stroke="#f43f5e"
+              strokeWidth="1.2"
+              strokeDasharray="4 3"
+              strokeOpacity="0.65"
+            />
+          )}
+
+          {/* Área de Dinheiro Guardado */}
+          {reserveArea && (
+            <path d={reserveArea} fill="url(#projReserveArea)" className="pointer-events-none" />
+          )}
+
+          {/* Linha Secundária: Saldo Líquido (após dívidas parceladas restantes) */}
+          {netWorthLine && (
+            <path
+              d={netWorthLine}
+              fill="none"
+              stroke="#a855f7"
+              strokeWidth="2.2"
+              strokeDasharray="6 4"
+              strokeLinecap="round"
+              className="pointer-events-none"
+            />
+          )}
+
+          {/* Linha Principal: Dinheiro Guardado (Reserva Projetada) */}
+          {reserveLine && (
+            <path
+              d={reserveLine}
+              fill="none"
+              stroke="#10b981"
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              filter="url(#projGlow)"
+              className="pointer-events-none"
+            />
+          )}
+
+          {/* Hover Vertical Line */}
+          {hoveredProjectionMonth !== null && reservePts[hoveredProjectionMonth] && (
+            <line
+              x1={reservePts[hoveredProjectionMonth].x}
+              y1={marginTop}
+              x2={reservePts[hoveredProjectionMonth].x}
+              y2={baseY}
+              stroke="#34d399"
+              strokeWidth="1.5"
+              strokeDasharray="3 3"
+              strokeOpacity="0.8"
+              className="pointer-events-none"
+            />
+          )}
+
+          {/* Hit zones & points */}
+          {reservePts.map((pt, idx) => {
+            const isHovered = hoveredProjectionMonth === idx;
+            const isSelected = selectedProjectionMonth?.index === idx;
+            const isDebtFreeMilestone = balanceProjection.debtFreeMonth?.index === idx;
+            const hitW = count > 1 ? chartW / (count - 1) : chartW;
+            const showXLabel = idx === 0 || idx === count - 1 || idx % labelStep === 0;
+
+            return (
+              <g key={`proj-pt-${idx}`}>
+                <rect
+                  x={pt.x - hitW / 2}
+                  y={marginTop}
+                  width={hitW}
+                  height={chartH + marginBottom}
+                  fill="transparent"
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredProjectionMonth(idx)}
+                  onMouseLeave={() => setHoveredProjectionMonth(null)}
+                  onClick={() => setSelectedProjectionMonth(pt.m)}
+                />
+
+                {isDebtFreeMilestone && (
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r="9"
+                    fill="none"
+                    stroke="#a855f7"
+                    strokeWidth="2"
+                    strokeOpacity="0.85"
+                    className="pointer-events-none"
+                  />
+                )}
+
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={isHovered || isSelected ? 6 : isDebtFreeMilestone ? 5 : count > 24 ? 2.8 : 4}
+                  fill={pt.m.projectedReserveCents < 0 ? '#f43f5e' : isDebtFreeMilestone ? '#a855f7' : '#10b981'}
+                  stroke="#0f172a"
+                  strokeWidth="1.5"
+                  className="pointer-events-none transition-all"
+                />
+
+                {showXLabel && (
+                  <text
+                    x={pt.x}
+                    y={baseY + 20}
+                    textAnchor="middle"
+                    className={`text-[10px] font-medium ${
+                      isHovered || isSelected ? 'fill-emerald-400 font-bold' : 'fill-gray-500'
+                    }`}
+                  >
+                    {pt.m.shortWithYear}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+
+        {/* Faixa de detalhes do mês em foco */}
+        {activeMonthObj && (
+          <div className="mt-3 p-3 rounded-lg bg-dark-900/80 border border-emerald-500/25 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-white">{activeMonthObj.fullLabel}</span>
+              {activeMonthObj.isCurrent && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-bold">Mês Atual</span>
+              )}
+              {activeMonthObj.endingInstallments.length > 0 && (
+                <span className="text-[10px] px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-semibold">
+                  Quita {activeMonthObj.endingInstallments.length} parcelamento(s): {activeMonthObj.endingInstallments.map(i => i.description).join(', ')}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-4 font-mono">
+              <span className="text-gray-400">
+                Salário: <strong className="text-emerald-400">+{formatBRL(activeMonthObj.salaryCents)}</strong>
+              </span>
+              <span className="text-gray-400">
+                Despesas: <strong className="text-rose-400">-{formatBRL(activeMonthObj.unpaidExpensesCents)}</strong>
+              </span>
+              <span className="text-gray-400">
+                Guardado: <strong className={activeMonthObj.projectedReserveCents < 0 ? 'text-rose-400' : 'text-white'}>{formatBRL(activeMonthObj.projectedReserveCents)}</strong>
+              </span>
+              <span className="text-gray-400">
+                Líquido (s/ dívidas): <strong className={activeMonthObj.projectedNetWorthCents < 0 ? 'text-rose-400' : 'text-purple-300'}>{formatBRL(activeMonthObj.projectedNetWorthCents)}</strong>
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="flex flex-col h-screen w-screen select-none bg-dark-900 text-gray-100 overflow-hidden">
       <Toaster position="top-right" richColors />
@@ -2340,6 +2900,18 @@ export default function App() {
             </button>
 
             <button
+              onClick={() => setActiveTab('projection')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                activeTab === 'projection'
+                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                  : 'text-gray-400 hover:bg-white/5 hover:text-gray-200'
+              }`}
+            >
+              <LineChart size={17} />
+              <span>Projeção de Saldo</span>
+            </button>
+
+            <button
               onClick={() => setActiveTab('planning')}
               className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'planning'
@@ -2407,6 +2979,7 @@ export default function App() {
                 {activeTab === 'expenses' && 'Despesas & Faturas'}
                 {activeTab === 'reports' && 'Gráficos & Análises Financeiras'}
                 {activeTab === 'annual' && 'Variação Anual de Contas'}
+                {activeTab === 'projection' && 'Projeção de Saldo & Reserva'}
                 {activeTab === 'planning' && 'Desejos & Planos'}
                 {activeTab === 'accounts' && 'Minhas Contas, Cartões & Categorias'}
               </h1>
@@ -2415,6 +2988,7 @@ export default function App() {
                 {activeTab === 'expenses' && `Lançamentos, assinaturas e parcelas vigentes em ${monthLabel}.`}
                 {activeTab === 'reports' && `Visão analítica por categorias, faturas de cartões e tabelas de ${monthLabel}.`}
                 {activeTab === 'annual' && 'Evolução e projeção do valor total das contas ao longo de 1 ano (12 meses).'}
+                {activeTab === 'projection' && 'Projete quanto dinheiro você terá guardado em uma data futura somando seu salário mensal conforme as dívidas são quitadas.'}
                 {activeTab === 'planning' && `Cadastre compras ou projetos futuros e simule o impacto no seu financeiro em ${monthLabel}.`}
                 {activeTab === 'accounts' && 'Gerencie limites, dias de vencimento, saldos e categorias personalizadas.'}
               </p>
@@ -2441,8 +3015,106 @@ export default function App() {
             </div>
           </div>
 
-          {/* --- NAVEGADOR DE CONTROLE: ANUAL vs MENSAL --- */}
-          {activeTab === 'annual' ? (
+          {/* --- NAVEGADOR DE CONTROLE: PROJEÇÃO vs ANUAL vs MENSAL --- */}
+          {activeTab === 'projection' ? (
+            <div className="p-4 mb-6 rounded-xl bg-dark-800/50 border border-white/5 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                {/* Configuração do Salário Mensal */}
+                <form onSubmit={handleSaveSalary} className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex items-center gap-2 text-xs text-gray-300 font-semibold">
+                    <DollarSign size={15} className="text-emerald-400" />
+                    <span>Salário Mensal:</span>
+                  </div>
+                  <div className="flex items-center bg-dark-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-emerald-500">
+                    <span className="text-xs text-gray-500 mr-1.5 font-mono">R$</span>
+                    <input
+                      type="text"
+                      value={salaryInputReais}
+                      onChange={e => setSalaryInputReais(e.target.value)}
+                      placeholder="5.000,00"
+                      className="bg-transparent text-xs font-semibold text-white w-28 focus:outline-none font-mono"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                  >
+                    Salvar
+                  </button>
+                  <label className="flex items-center gap-1.5 text-[11px] text-gray-400 cursor-pointer select-none ml-1" title="Marque se o salário deste mês ainda não caiu nas suas contas cadastradas">
+                    <input
+                      type="checkbox"
+                      checked={includeCurrentMonthSalary}
+                      onChange={e => setIncludeCurrentMonthSalary(e.target.checked)}
+                      className="rounded border-white/20 bg-dark-900 text-emerald-500 focus:ring-0"
+                    />
+                    <span>Somar salário já neste mês</span>
+                  </label>
+                </form>
+
+                {/* Seletor de Época Alvo (Mês / Ano) */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-gray-400 font-medium flex items-center gap-1.5">
+                    <Calendar size={13} className="text-emerald-400" />
+                    Projetar até:
+                  </span>
+                  <select
+                    value={projectionTargetMonth}
+                    onChange={e => {
+                      setProjectionTargetMonth(Number(e.target.value));
+                      setSelectedProjectionMonth(null);
+                    }}
+                    className="bg-dark-900/80 border border-white/10 text-gray-200 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-emerald-500"
+                  >
+                    {[
+                      'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+                      'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+                    ].map((mName, idx) => (
+                      <option key={idx} value={idx}>{mName}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={projectionTargetYear}
+                    onChange={e => {
+                      setProjectionTargetYear(Number(e.target.value));
+                      setSelectedProjectionMonth(null);
+                    }}
+                    className="bg-dark-900/80 border border-white/10 text-gray-200 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-emerald-500"
+                  >
+                    {Array.from({ length: 6 }, (_, i) => new Date().getFullYear() + i).map(y => (
+                      <option key={y} value={y}>{y}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Atalhos rápidos de horizonte */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-gray-500 mr-1">Atalhos:</span>
+                  {[
+                    { key: '6', label: '+6 Meses' },
+                    { key: '12', label: '+12 Meses' },
+                    { key: 'dec_next_year', label: `Dez/${new Date().getFullYear() + 1}` },
+                    { key: '24', label: '+24 Meses' },
+                    { key: '36', label: '+36 Meses' }
+                  ].map(p => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => handleSetProjectionPreset(p.key)}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-white/5 hover:bg-emerald-500/20 text-gray-300 hover:text-emerald-300 border border-white/5 hover:border-emerald-500/30 transition-colors"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-gray-400">
+                  Horizonte: <strong className="text-white">{balanceProjection.horizonMonths} {balanceProjection.horizonMonths === 1 ? 'mês' : 'meses'}</strong> a partir de hoje
+                </span>
+              </div>
+            </div>
+          ) : activeTab === 'annual' ? (
             <div className="p-3.5 mb-6 rounded-xl bg-dark-800/50 border border-white/5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               {/* Controles de Ano e Modo */}
               <div className="flex flex-wrap items-center gap-2.5">
@@ -3025,6 +3697,54 @@ export default function App() {
                     </div>
                   )}
                 </div>
+              </div>
+
+              {/* Widget de Projeção de Saldo no Overview */}
+              <div className="p-4 rounded-xl bg-gradient-to-r from-purple-500/10 via-dark-800/60 to-dark-800/40 border border-purple-500/20 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-lg bg-purple-500/20 text-purple-300">
+                    <LineChart size={20} />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm font-bold text-white">Projeção de Saldo & Reserva</h3>
+                      {monthlySalaryCents > 0 ? (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
+                          Salário: {formatBRL(monthlySalaryCents)}/mês
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+                          Salário não configurado
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-gray-400 mt-0.5">
+                      {monthlySalaryCents > 0 && balanceProjection.targetMonth ? (
+                        <>
+                          Em <strong className="text-white">{balanceProjection.targetMonth.fullLabel}</strong>, projeção de{' '}
+                          <strong className={balanceProjection.targetMonth.projectedReserveCents < 0 ? 'text-rose-400' : 'text-emerald-400'}>
+                            {formatBRL(balanceProjection.targetMonth.projectedReserveCents)}
+                          </strong>{' '}
+                          guardados (líquido após dívidas:{' '}
+                          <strong className={balanceProjection.targetMonth.projectedNetWorthCents < 0 ? 'text-rose-400' : 'text-purple-300'}>
+                            {formatBRL(balanceProjection.targetMonth.projectedNetWorthCents)}
+                          </strong>
+                          ).
+                        </>
+                      ) : (
+                        'Informe seu salário mensal para projetar quanto dinheiro terá guardado no futuro conforme suas dívidas forem sendo quitadas.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => setActiveTab('projection')}
+                  className="px-3.5 py-2 rounded-lg bg-purple-500 hover:bg-purple-400 text-white font-bold text-xs transition-colors flex items-center gap-1.5 shrink-0 shadow-lg shadow-purple-950/30"
+                >
+                  <span>{monthlySalaryCents > 0 ? 'Abrir Projeção de Saldo' : 'Configurar Salário'}</span>
+                  <ChevronRight size={14} />
+                </button>
               </div>
 
               {/* Widget de Variação Anual no Overview */}
@@ -4346,6 +5066,238 @@ export default function App() {
             </div>
           )}
 
+          {/* VIEW: PROJEÇÃO DE SALDO (RESERVA + SALÁRIO - DÍVIDAS) */}
+          {activeTab === 'projection' && (
+            <div className="space-y-6">
+              {monthlySalaryCents === 0 && (
+                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-3 text-xs text-amber-200">
+                  <AlertCircle size={18} className="text-amber-400 shrink-0" />
+                  <span>
+                    Você ainda não informou seu <strong>salário mensal</strong> acima. Preencha o valor e clique em <strong>Salvar</strong> para ver sua projeção de reserva crescendo mês a mês conforme as dívidas são quitadas.
+                  </span>
+                </div>
+              )}
+
+              {/* KPIs da Projeção na Data Alvo */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="p-4 rounded-xl bg-dark-800/60 border border-emerald-500/20">
+                  <div className="flex items-center justify-between text-gray-400 mb-2">
+                    <span className="text-xs font-medium uppercase tracking-wider">Dinheiro Guardado</span>
+                    <Wallet size={16} className="text-emerald-400" />
+                  </div>
+                  <div className={`text-2xl font-bold tracking-tight ${
+                    (balanceProjection.targetMonth?.projectedReserveCents || 0) < 0 ? 'text-rose-400' : 'text-emerald-400'
+                  }`}>
+                    {formatBRL(balanceProjection.targetMonth?.projectedReserveCents || 0)}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1 flex items-center justify-between gap-1">
+                    <span className="truncate">Em {balanceProjection.targetMonth?.fullLabel}</span>
+                    <span className={`font-semibold shrink-0 ${balanceProjection.reserveDeltaCents >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {balanceProjection.reserveDeltaCents >= 0 ? '+' : ''}{formatBRL(balanceProjection.reserveDeltaCents)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-dark-800/60 border border-white/5">
+                  <div className="flex items-center justify-between text-gray-400 mb-2">
+                    <span className="text-xs font-medium uppercase tracking-wider">Saldo Líquido (s/ Dívidas)</span>
+                    <ShieldCheck size={16} className="text-purple-400" />
+                  </div>
+                  <div className={`text-2xl font-bold tracking-tight ${
+                    (balanceProjection.targetMonth?.projectedNetWorthCents || 0) < 0 ? 'text-rose-400' : 'text-white'
+                  }`}>
+                    {formatBRL(balanceProjection.targetMonth?.projectedNetWorthCents || 0)}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1">
+                    Hoje (reserva − dívidas): <strong className="text-gray-200">{formatBRL(totalBalanceCents - monthPendingCents - totalInstallmentDebtCents)}</strong>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-dark-800/60 border border-white/5">
+                  <div className="flex items-center justify-between text-gray-400 mb-2">
+                    <span className="text-xs font-medium uppercase tracking-wider">Dívida Parcelada Restante</span>
+                    <Layers size={16} className="text-purple-400" />
+                  </div>
+                  <div className={`text-2xl font-bold tracking-tight ${
+                    (balanceProjection.targetMonth?.remainingInstallmentDebtCents || 0) === 0 ? 'text-emerald-400' : 'text-amber-400'
+                  }`}>
+                    {formatBRL(balanceProjection.targetMonth?.remainingInstallmentDebtCents || 0)}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1">
+                    {balanceProjection.initialInstallmentDebtCents === 0 ? (
+                      'Sem dívidas parceladas ativas'
+                    ) : balanceProjection.debtFreeMonth ? (
+                      <span className="text-emerald-400 font-medium">
+                        Quitadas em {balanceProjection.debtFreeMonth.shortWithYear}
+                      </span>
+                    ) : (
+                      `Inicial: ${formatBRL(balanceProjection.initialInstallmentDebtCents)}`
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-dark-800/60 border border-white/5">
+                  <div className="flex items-center justify-between text-gray-400 mb-2">
+                    <span className="text-xs font-medium uppercase tracking-wider">Sobra Média Mensal</span>
+                    <Activity size={16} className="text-sky-400" />
+                  </div>
+                  <div className={`text-2xl font-bold tracking-tight ${
+                    balanceProjection.averageMonthlyNetFlowCents < 0 ? 'text-rose-400' : 'text-sky-400'
+                  }`}>
+                    {balanceProjection.averageMonthlyNetFlowCents >= 0 ? '+' : ''}{formatBRL(balanceProjection.averageMonthlyNetFlowCents)}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1">
+                    Entradas: <span className="text-emerald-400">{formatBRL(balanceProjection.totalSalaryInflowCents)}</span> • Saídas: <span className="text-rose-400">{formatBRL(balanceProjection.totalExpensesOutflowCents)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Gráfico de Evolução da Projeção de Saldo */}
+              <div className="p-5 rounded-xl bg-dark-800/40 border border-white/5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-white/5">
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      <LineChart size={18} />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-white tracking-tight">
+                        Evolução da Reserva até {balanceProjection.targetMonth?.fullLabel}
+                      </h2>
+                      <p className="text-xs text-gray-400">
+                        Base inicial de {formatBRL(totalBalanceCents)} + salário de {formatBRL(monthlySalaryCents)}/mês descontando despesas e parcelas conforme vão vencendo.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" />
+                      <span className="text-gray-300 font-medium">Dinheiro Guardado</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-3.5 h-0.5 border-t-2 border-dashed border-purple-400 inline-block" />
+                      <span className="text-gray-300 font-medium">Saldo Líquido (s/ dívidas)</span>
+                    </div>
+                    {balanceProjection.debtFreeMonth && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full border-2 border-purple-400 inline-block" />
+                        <span className="text-purple-300 font-medium">Parcelas Quitadas ({balanceProjection.debtFreeMonth.shortWithYear})</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {renderBalanceProjectionChart()}
+              </div>
+
+              {/* Tabela Detalhada Mês a Mês */}
+              <div className="p-4 rounded-xl bg-dark-800/40 border border-white/5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-gray-200">
+                    Projeção Detalhada Mês a Mês ({balanceProjection.months.length} {balanceProjection.months.length === 1 ? 'mês' : 'meses'})
+                  </h3>
+                  <span className="text-xs text-gray-400">
+                    Despesas já marcadas como pagas não são descontadas novamente
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-white/5 text-gray-400 uppercase font-semibold text-[10px] tracking-wider">
+                        <th className="p-2.5">Mês</th>
+                        <th className="p-2.5 text-right">Salário</th>
+                        <th className="p-2.5 text-right">Despesas Pendentes</th>
+                        <th className="p-2.5 text-right">Resultado do Mês</th>
+                        <th className="p-2.5 text-right">Dinheiro Guardado</th>
+                        <th className="p-2.5 text-right">Dívida Restante</th>
+                        <th className="p-2.5 text-right">Saldo Líquido</th>
+                        <th className="p-2.5 text-center">Ação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {balanceProjection.months.map((m) => {
+                        const isDebtFreeHere = balanceProjection.debtFreeMonth?.index === m.index;
+                        return (
+                          <tr
+                            key={m.yearMonth}
+                            className={`hover:bg-white/5 transition-colors ${
+                              m.isCurrent ? 'bg-sky-500/5' : isDebtFreeHere ? 'bg-purple-500/5' : ''
+                            }`}
+                          >
+                            <td className="p-2.5 font-medium text-gray-200">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{m.fullLabel}</span>
+                                {m.isCurrent && (
+                                  <span className="text-[9px] bg-sky-500/20 text-sky-300 px-1.5 py-0.5 rounded font-bold">
+                                    Hoje
+                                  </span>
+                                )}
+                                {isDebtFreeHere && (
+                                  <span className="text-[9px] bg-purple-500/20 text-purple-300 border border-purple-500/30 px-1.5 py-0.5 rounded font-bold">
+                                    Dívidas Quitadas
+                                  </span>
+                                )}
+                              </div>
+                              {m.endingInstallments.length > 0 && (
+                                <div className="text-[10px] text-purple-300/90 mt-0.5">
+                                  Última parcela: {m.endingInstallments.map(i => i.description).join(', ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-2.5 text-right font-mono text-emerald-400">
+                              {m.salaryCents > 0 ? `+${formatBRL(m.salaryCents)}` : '—'}
+                            </td>
+                            <td className="p-2.5 text-right font-mono">
+                              <div className="text-rose-400 font-medium">
+                                {m.unpaidExpensesCents > 0 ? `-${formatBRL(m.unpaidExpensesCents)}` : formatBRL(0)}
+                              </div>
+                              {(m.installmentCents > 0 || m.recurringCents > 0) && (
+                                <div className="text-[10px] text-gray-500">
+                                  {m.recurringCents > 0 && `Fixas ${formatBRL(m.recurringCents)}`}
+                                  {m.recurringCents > 0 && m.installmentCents > 0 && ' • '}
+                                  {m.installmentCents > 0 && `Parc. ${formatBRL(m.installmentCents)}`}
+                                </div>
+                              )}
+                            </td>
+                            <td className={`p-2.5 text-right font-mono font-semibold ${
+                              m.netFlowCents > 0 ? 'text-emerald-400' : m.netFlowCents < 0 ? 'text-rose-400' : 'text-gray-500'
+                            }`}>
+                              {m.netFlowCents > 0 ? '+' : ''}{formatBRL(m.netFlowCents)}
+                            </td>
+                            <td className={`p-2.5 text-right font-mono font-bold ${
+                              m.projectedReserveCents < 0 ? 'text-rose-400' : 'text-white'
+                            }`}>
+                              {formatBRL(m.projectedReserveCents)}
+                            </td>
+                            <td className={`p-2.5 text-right font-mono ${
+                              m.remainingInstallmentDebtCents === 0 ? 'text-emerald-400/80' : 'text-amber-300'
+                            }`}>
+                              {formatBRL(m.remainingInstallmentDebtCents)}
+                            </td>
+                            <td className={`p-2.5 text-right font-mono font-semibold ${
+                              m.projectedNetWorthCents < 0 ? 'text-rose-400' : 'text-purple-300'
+                            }`}>
+                              {formatBRL(m.projectedNetWorthCents)}
+                            </td>
+                            <td className="p-2.5 text-center">
+                              <button
+                                onClick={() => handleJumpToMonth(m.offsetFromNow)}
+                                className="px-2 py-1 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 rounded transition-colors"
+                              >
+                                Ver Mês →
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* VIEW: DESEJOS & PLANOS (SIMULADOR FINANCEIRO) */}
           {activeTab === 'planning' && (
             <div className="space-y-6">
@@ -4833,6 +5785,39 @@ export default function App() {
           {/* VIEW: CONTAS & CARTÕES */}
           {activeTab === 'accounts' && (
             <div className="space-y-8">
+              {/* Seção Renda Mensal (Salário) */}
+              <div className="p-4 rounded-xl bg-dark-800/60 border border-emerald-500/20 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-lg bg-emerald-500/15 text-emerald-400">
+                    <DollarSign size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-gray-100">Renda Mensal (Salário)</h2>
+                    <p className="text-xs text-gray-400">
+                      Usado na aba Projeção de Saldo para calcular quanto dinheiro você terá guardado ao longo do tempo.
+                    </p>
+                  </div>
+                </div>
+                <form onSubmit={handleSaveSalary} className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center bg-dark-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-emerald-500">
+                    <span className="text-xs text-gray-500 mr-1.5 font-mono">R$</span>
+                    <input
+                      type="text"
+                      value={salaryInputReais}
+                      onChange={e => setSalaryInputReais(e.target.value)}
+                      placeholder="5.000,00"
+                      className="bg-transparent text-xs font-semibold text-white w-28 focus:outline-none font-mono"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                  >
+                    Salvar Salário
+                  </button>
+                </form>
+              </div>
+
               {/* Seção Contas */}
               <div>
                 <div className="flex items-center justify-between mb-3">

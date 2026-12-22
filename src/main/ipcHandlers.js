@@ -42,6 +42,10 @@ function setupIpcHandlers() {
   ipcMain.handle('plannedItems:update', async (event, id, item) => await db.updatePlannedItem(id, item));
   ipcMain.handle('plannedItems:delete', async (event, id) => await db.deletePlannedItem(id));
 
+  // App Settings
+  ipcMain.handle('settings:get', async () => await db.getSettings());
+  ipcMain.handle('settings:set', async (event, key, value) => await db.setSetting(key, value));
+
   // Backup & Restore
   ipcMain.handle('data:export', async () => {
     const data = await db.getAllData();
