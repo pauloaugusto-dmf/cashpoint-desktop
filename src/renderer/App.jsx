@@ -46,7 +46,12 @@ import {
   CheckSquare,
   AlertTriangle,
   StickyNote,
-  Flag
+  Flag,
+  PiggyBank,
+  Utensils,
+  Home,
+  Briefcase,
+  Tv
 } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
 
@@ -193,12 +198,21 @@ export default function App() {
 
   // Estados para Projeção de Saldo (Salário + Reserva - Dívidas)
   const [salaryInputReais, setSalaryInputReais] = useState('');
+  const [foodBudgetInputReais, setFoodBudgetInputReais] = useState('');
+  const [fixedBillsBudgetInputReais, setFixedBillsBudgetInputReais] = useState('');
   const [editingSalary, setEditingSalary] = useState(false);
   const [includeCurrentMonthSalary, setIncludeCurrentMonthSalary] = useState(false);
+  const [includeEstimatedBudgetsInProjection, setIncludeEstimatedBudgetsInProjection] = useState(true);
   const [projectionTargetYear, setProjectionTargetYear] = useState(() => new Date().getFullYear() + 1);
   const [projectionTargetMonth, setProjectionTargetMonth] = useState(11); // 11 = Dezembro do ano que vem
   const [hoveredProjectionMonth, setHoveredProjectionMonth] = useState(null);
   const [selectedProjectionMonth, setSelectedProjectionMonth] = useState(null);
+
+  // Estados para Orçamento & Sobra Mensal
+  const [budgetHorizonMode, setBudgetHorizonMode] = useState('next12'); // 'next6' | 'next12' | 'calendar'
+  const [budgetYear, setBudgetYear] = useState(() => new Date().getFullYear());
+  const [expandedBudgetMonths, setExpandedBudgetMonths] = useState({});
+  const [hoveredBudgetMonth, setHoveredBudgetMonth] = useState(null);
 
   const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState({
@@ -294,14 +308,28 @@ export default function App() {
         if (savedSalaryCents > 0) {
           setSalaryInputReais((savedSalaryCents / 100).toFixed(2).replace('.', ','));
         }
+        const savedFoodCents = parseInt(loadedSettings.monthly_food_budget_cents || '0', 10) || 0;
+        if (savedFoodCents > 0) {
+          setFoodBudgetInputReais((savedFoodCents / 100).toFixed(2).replace('.', ','));
+        }
+        const savedFixedBillsCents = parseInt(loadedSettings.monthly_fixed_bills_budget_cents || '0', 10) || 0;
+        if (savedFixedBillsCents > 0) {
+          setFixedBillsBudgetInputReais((savedFixedBillsCents / 100).toFixed(2).replace('.', ','));
+        }
       } else {
         // Fallback mockup
         const now = new Date();
         const dateStr = now.toISOString().split('T')[0];
         let mockSalary = '500000';
+        let mockFood = '80000';
+        let mockFixedBills = '60000';
         try {
           const localSal = localStorage.getItem('cashpoint_monthly_salary_cents');
           if (localSal !== null) mockSalary = localSal;
+          const localFood = localStorage.getItem('cashpoint_monthly_food_budget_cents');
+          if (localFood !== null) mockFood = localFood;
+          const localBills = localStorage.getItem('cashpoint_monthly_fixed_bills_budget_cents');
+          if (localBills !== null) mockFixedBills = localBills;
         } catch {
           // ignora
         }
@@ -343,11 +371,23 @@ export default function App() {
             { id: 2, name: 'Smart TV 55" 4K', estimated_amount_cents: 320000, priority: 'medium', category_id: 9, category_name: 'Compras & Eletrônicos', category_color: '#6366f1', notes: 'Aguardar promoção ou cashback' },
             { id: 3, name: 'Colocar forro na sala', estimated_amount_cents: 450000, priority: 'high', category_id: 3, category_name: 'Moradia & Contas', category_color: '#3b82f6', notes: 'Forro de gesso com iluminação embutida' }
           ],
-          settings: { monthly_salary_cents: mockSalary }
+          settings: {
+            monthly_salary_cents: mockSalary,
+            monthly_food_budget_cents: mockFood,
+            monthly_fixed_bills_budget_cents: mockFixedBills
+          }
         });
         const mockCents = parseInt(mockSalary || '0', 10) || 0;
         if (mockCents > 0) {
           setSalaryInputReais((mockCents / 100).toFixed(2).replace('.', ','));
+        }
+        const mockFoodCents = parseInt(mockFood || '0', 10) || 0;
+        if (mockFoodCents > 0) {
+          setFoodBudgetInputReais((mockFoodCents / 100).toFixed(2).replace('.', ','));
+        }
+        const mockBillsCents = parseInt(mockFixedBills || '0', 10) || 0;
+        if (mockBillsCents > 0) {
+          setFixedBillsBudgetInputReais((mockBillsCents / 100).toFixed(2).replace('.', ','));
         }
       }
     } catch (err) {
@@ -2280,12 +2320,26 @@ export default function App() {
     );
   };
 
-  // Salário mensal salvo nas configurações (em centavos)
+  // Salário mensal e estimativas de custo de vida salvos nas configurações (em centavos)
   const monthlySalaryCents = useMemo(() => {
     const raw = overview.settings?.monthly_salary_cents;
     const parsed = parseInt(raw || '0', 10);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }, [overview.settings]);
+
+  const monthlyFoodBudgetCents = useMemo(() => {
+    const raw = overview.settings?.monthly_food_budget_cents;
+    const parsed = parseInt(raw || '0', 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }, [overview.settings]);
+
+  const monthlyFixedBillsBudgetCents = useMemo(() => {
+    const raw = overview.settings?.monthly_fixed_bills_budget_cents;
+    const parsed = parseInt(raw || '0', 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }, [overview.settings]);
+
+  const monthlyEstimatedLivingCostCents = monthlyFoodBudgetCents + monthlyFixedBillsBudgetCents;
 
   const handleSaveSalary = async (e) => {
     if (e) e.preventDefault();
@@ -2313,6 +2367,44 @@ export default function App() {
     } catch (err) {
       console.error('Erro ao salvar salário:', err);
       toast.error('Erro ao salvar salário mensal');
+    }
+  };
+
+  const handleSaveMonthlyBudgets = async (e) => {
+    if (e) e.preventDefault();
+    const salaryCents = Math.max(0, parseBRLInputToCents(salaryInputReais));
+    const foodCents = Math.max(0, parseBRLInputToCents(foodBudgetInputReais));
+    const fixedBillsCents = Math.max(0, parseBRLInputToCents(fixedBillsBudgetInputReais));
+    try {
+      if (window.api?.setSetting) {
+        await window.api.setSetting('monthly_salary_cents', String(salaryCents));
+        await window.api.setSetting('monthly_food_budget_cents', String(foodCents));
+        await window.api.setSetting('monthly_fixed_bills_budget_cents', String(fixedBillsCents));
+      } else {
+        try {
+          localStorage.setItem('cashpoint_monthly_salary_cents', String(salaryCents));
+          localStorage.setItem('cashpoint_monthly_food_budget_cents', String(foodCents));
+          localStorage.setItem('cashpoint_monthly_fixed_bills_budget_cents', String(fixedBillsCents));
+        } catch {
+          // ignora
+        }
+      }
+      setOverview(prev => ({
+        ...prev,
+        settings: {
+          ...(prev.settings || {}),
+          monthly_salary_cents: String(salaryCents),
+          monthly_food_budget_cents: String(foodCents),
+          monthly_fixed_bills_budget_cents: String(fixedBillsCents)
+        }
+      }));
+      setSalaryInputReais(salaryCents > 0 ? (salaryCents / 100).toFixed(2).replace('.', ',') : '');
+      setFoodBudgetInputReais(foodCents > 0 ? (foodCents / 100).toFixed(2).replace('.', ',') : '');
+      setFixedBillsBudgetInputReais(fixedBillsCents > 0 ? (fixedBillsCents / 100).toFixed(2).replace('.', ',') : '');
+      toast.success('Orçamento mensal salvo com sucesso!');
+    } catch (err) {
+      console.error('Erro ao salvar orçamento mensal:', err);
+      toast.error('Erro ao salvar orçamento mensal');
     }
   };
 
@@ -2474,11 +2566,14 @@ export default function App() {
       }
 
       const salaryCents = (k === 0 && !includeCurrentMonthSalary) ? 0 : monthlySalaryCents;
-      const netFlowCents = salaryCents - unpaidExpensesCents;
+      const applyEstimatedBudgets = includeEstimatedBudgetsInProjection && (k > 0 || includeCurrentMonthSalary);
+      const estimatedLivingCents = applyEstimatedBudgets ? monthlyEstimatedLivingCostCents : 0;
+      const totalOutflowCents = unpaidExpensesCents + estimatedLivingCents;
+      const netFlowCents = salaryCents - totalOutflowCents;
       runningReserveCents += netFlowCents;
 
       totalSalaryInflowCents += salaryCents;
-      totalExpensesOutflowCents += unpaidExpensesCents;
+      totalExpensesOutflowCents += totalOutflowCents;
 
       const remainingInstallmentDebtCents = computeRemainingInstallmentDebtAfter(year, monthIndex);
       const projectedNetWorthCents = runningReserveCents - remainingInstallmentDebtCents;
@@ -2501,6 +2596,8 @@ export default function App() {
         salaryCents,
         totalExpensesCents,
         unpaidExpensesCents,
+        estimatedLivingCents,
+        totalOutflowCents,
         recurringCents,
         installmentCents,
         oneTimeCents,
@@ -2542,10 +2639,445 @@ export default function App() {
     expensePaymentsMap,
     totalBalanceCents,
     monthlySalaryCents,
+    monthlyEstimatedLivingCostCents,
     includeCurrentMonthSalary,
+    includeEstimatedBudgetsInProjection,
     projectionTargetYear,
     projectionTargetMonth
   ]);
+
+  // Classificação de destino para a visão "Orçamento & Sobra Mensal" (prioridade por categoria, depois parcelas de cartão)
+  const BUDGET_GROUPS = [
+    { key: 'company', label: 'Empresa', shortLabel: 'Empresa', color: '#84cc16' },
+    { key: 'streaming', label: 'Streaming & Assinaturas', shortLabel: 'Streaming', color: '#a855f7' },
+    { key: 'cardInstallments', label: 'Parcelas de Cartão', shortLabel: 'Parc. Cartão', color: '#6366f1' },
+    { key: 'food', label: 'Comida (Estimativa)', shortLabel: 'Comida (est.)', color: '#f97316' },
+    { key: 'fixedBills', label: 'Contas da Casa (Estimativa)', shortLabel: 'Contas (est.)', color: '#3b82f6' },
+    { key: 'other', label: 'Outros Gastos', shortLabel: 'Outros', color: '#64748b' }
+  ];
+
+  const classifyExpenseGroup = (exp) => {
+    const catName = (exp.category_name || '').toLowerCase();
+    if (
+      catName.includes('trabalho') ||
+      catName.includes('negócio') ||
+      catName.includes('negocio') ||
+      catName.includes('empresa') ||
+      catName.includes('cnpj')
+    ) {
+      return 'company';
+    }
+    if (
+      catName.includes('streaming') ||
+      catName.includes('assinatura')
+    ) {
+      return 'streaming';
+    }
+    if (exp.frequency_type === 'installment' && exp.target_type === 'card') {
+      return 'cardInstallments';
+    }
+    return 'other';
+  };
+
+  // Cálculo mês a mês de Orçamento, Agrupamento por Destino e Sobra Real
+  const monthlyBudgetBreakdown = useMemo(() => {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonthIdx = now.getMonth();
+
+    const targetMonths = [];
+    if (budgetHorizonMode === 'calendar') {
+      for (let m = 0; m < 12; m++) {
+        targetMonths.push({ year: budgetYear, monthIndex: m });
+      }
+    } else {
+      const count = budgetHorizonMode === 'next6' ? 6 : 12;
+      for (let k = 0; k < count; k++) {
+        const d = new Date(currentYear, currentMonthIdx + k, 1);
+        targetMonths.push({ year: d.getFullYear(), monthIndex: d.getMonth() });
+      }
+    }
+
+    const months = targetMonths.map(({ year, monthIndex }) => {
+      const d = new Date(year, monthIndex, 1);
+      const yearMonth = formatYearMonth(d);
+      const offsetFromNow = (year - currentYear) * 12 + (monthIndex - currentMonthIdx);
+
+      const groups = {
+        company: { cents: 0, items: [] },
+        streaming: { cents: 0, items: [] },
+        cardInstallments: { cents: 0, items: [] },
+        food: { cents: monthlyFoodBudgetCents, items: [] },
+        fixedBills: { cents: monthlyFixedBillsBudgetCents, items: [] },
+        other: { cents: 0, items: [] }
+      };
+
+      const categoryTotalsMap = new Map();
+      let registeredExpensesCents = 0;
+
+      for (const exp of overview.expenses) {
+        if (exp.is_active === 0) continue;
+        const comp = getExpenseCompetence(exp);
+        const diffMonths = (year - comp.year) * 12 + (monthIndex - comp.monthIndex);
+
+        let isIncluded = false;
+        let projectedInstallment = exp.current_installment || null;
+
+        if (exp.frequency_type === 'recurring') {
+          if (diffMonths >= 0) isIncluded = true;
+        } else if (exp.frequency_type === 'installment') {
+          if (diffMonths >= 0) {
+            const total = exp.total_installments || 1;
+            const base = exp.current_installment || 1;
+            const projected = base + diffMonths;
+            if (projected <= total) {
+              isIncluded = true;
+              projectedInstallment = projected;
+            }
+          }
+        } else if (exp.frequency_type === 'one_time') {
+          if (diffMonths === 0) isIncluded = true;
+        }
+
+        if (isIncluded) {
+          const amt = exp.amount_cents || 0;
+          registeredExpensesCents += amt;
+          const groupKey = classifyExpenseGroup(exp);
+          const itemObj = {
+            ...exp,
+            current_installment: projectedInstallment
+          };
+          groups[groupKey].cents += amt;
+          groups[groupKey].items.push(itemObj);
+
+          const catKey = exp.category_name || 'Sem Categoria';
+          const prevCat = categoryTotalsMap.get(catKey) || {
+            name: catKey,
+            color: exp.category_color || '#6b7280',
+            cents: 0,
+            count: 0
+          };
+          prevCat.cents += amt;
+          prevCat.count += 1;
+          categoryTotalsMap.set(catKey, prevCat);
+        }
+      }
+
+      const estimatedCents = monthlyFoodBudgetCents + monthlyFixedBillsBudgetCents;
+      const totalOutflowCents = registeredExpensesCents + estimatedCents;
+      const leftoverCents = monthlySalaryCents - totalOutflowCents;
+      const leftoverPercent = monthlySalaryCents > 0
+        ? Math.round((leftoverCents / monthlySalaryCents) * 1000) / 10
+        : 0;
+
+      const rawShort = d.toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '');
+      const shortLabel = rawShort.charAt(0).toUpperCase() + rawShort.slice(1);
+      const rawFull = d.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+      const fullLabel = rawFull.charAt(0).toUpperCase() + rawFull.slice(1);
+
+      return {
+        year,
+        monthIndex,
+        yearMonth,
+        offsetFromNow,
+        isCurrent: offsetFromNow === 0,
+        shortLabel,
+        shortWithYear: `${shortLabel}/${String(year).slice(2)}`,
+        fullLabel,
+        salaryCents: monthlySalaryCents,
+        registeredExpensesCents,
+        estimatedCents,
+        totalOutflowCents,
+        leftoverCents,
+        leftoverPercent,
+        groups,
+        categoriesSummary: Array.from(categoryTotalsMap.values()).sort((a, b) => b.cents - a.cents)
+      };
+    });
+
+    const totalLeftoverCents = months.reduce((s, m) => s + m.leftoverCents, 0);
+    const totalOutflowCents = months.reduce((s, m) => s + m.totalOutflowCents, 0);
+    const totalSalaryCents = months.reduce((s, m) => s + m.salaryCents, 0);
+    const avgLeftoverCents = months.length > 0 ? Math.round(totalLeftoverCents / months.length) : 0;
+    const avgOutflowCents = months.length > 0 ? Math.round(totalOutflowCents / months.length) : 0;
+    const avgLeftoverPercent = totalSalaryCents > 0
+      ? Math.round((totalLeftoverCents / totalSalaryCents) * 1000) / 10
+      : 0;
+
+    let bestMonth = null;
+    let tightestMonth = null;
+    for (const m of months) {
+      if (!bestMonth || m.leftoverCents > bestMonth.leftoverCents) bestMonth = m;
+      if (!tightestMonth || m.leftoverCents < tightestMonth.leftoverCents) tightestMonth = m;
+    }
+
+    const groupTotals = BUDGET_GROUPS.map(g => {
+      const totalCents = months.reduce((s, m) => s + (m.groups[g.key]?.cents || 0), 0);
+      const avgCents = months.length > 0 ? Math.round(totalCents / months.length) : 0;
+      const shareOfOutflow = totalOutflowCents > 0 ? Math.round((totalCents / totalOutflowCents) * 1000) / 10 : 0;
+      const shareOfSalary = totalSalaryCents > 0 ? Math.round((totalCents / totalSalaryCents) * 1000) / 10 : 0;
+      return {
+        ...g,
+        totalCents,
+        avgCents,
+        shareOfOutflow,
+        shareOfSalary
+      };
+    });
+
+    const topDestination = [...groupTotals].sort((a, b) => b.totalCents - a.totalCents)[0] || null;
+
+    return {
+      months,
+      totalLeftoverCents,
+      totalOutflowCents,
+      totalSalaryCents,
+      avgLeftoverCents,
+      avgOutflowCents,
+      avgLeftoverPercent,
+      bestMonth,
+      tightestMonth,
+      groupTotals,
+      topDestination
+    };
+  }, [
+    overview.expenses,
+    monthlySalaryCents,
+    monthlyFoodBudgetCents,
+    monthlyFixedBillsBudgetCents,
+    budgetHorizonMode,
+    budgetYear
+  ]);
+
+  const toggleExpandBudgetMonth = (yearMonth) => {
+    setExpandedBudgetMonths(prev => ({
+      ...prev,
+      [yearMonth]: !prev[yearMonth]
+    }));
+  };
+
+  // Gráfico SVG Empilhado: Destino do Dinheiro & Sobra Real Mês a Mês
+  const renderMonthlyBudgetChart = () => {
+    const { months } = monthlyBudgetBreakdown;
+    if (!months || months.length === 0) return null;
+
+    const width = 880;
+    const height = 290;
+    const marginLeft = 78;
+    const marginRight = 24;
+    const marginTop = 26;
+    const marginBottom = 42;
+    const plotW = width - marginLeft - marginRight;
+    const plotH = height - marginTop - marginBottom;
+
+    const maxVal = Math.max(
+      monthlySalaryCents,
+      ...months.map(m => m.totalOutflowCents),
+      10000
+    ) * 1.12;
+
+    const yFor = (val) => marginTop + plotH - (Math.max(0, val) / maxVal) * plotH;
+    const colW = plotW / months.length;
+    const barW = Math.min(40, Math.max(16, colW * 0.54));
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map(ratio => ({
+      val: Math.round(maxVal * ratio),
+      y: marginTop + plotH - plotH * ratio
+    }));
+
+    const salaryY = monthlySalaryCents > 0 ? yFor(monthlySalaryCents) : null;
+    const activeMonth = hoveredBudgetMonth !== null ? months[hoveredBudgetMonth] : null;
+
+    return (
+      <div className="space-y-3">
+        <div className="w-full overflow-x-auto">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            className="w-full h-auto min-w-[640px] select-none"
+            onMouseLeave={() => setHoveredBudgetMonth(null)}
+          >
+            {/* Linhas de grade horizontais */}
+            {yTicks.map((t, idx) => (
+              <g key={idx}>
+                <line
+                  x1={marginLeft}
+                  y1={t.y}
+                  x2={width - marginRight}
+                  y2={t.y}
+                  stroke="rgba(255,255,255,0.06)"
+                  strokeWidth="1"
+                />
+                <text
+                  x={marginLeft - 10}
+                  y={t.y + 3}
+                  textAnchor="end"
+                  fill="#9ca3af"
+                  fontSize="10"
+                  fontFamily="monospace"
+                >
+                  {formatBRL(t.val)}
+                </text>
+              </g>
+            ))}
+
+            {/* Barras empilhadas por mês */}
+            {months.map((m, idx) => {
+              const cx = marginLeft + idx * colW + colW / 2;
+              const x = cx - barW / 2;
+              let accVal = 0;
+              const isHovered = hoveredBudgetMonth === idx;
+
+              return (
+                <g
+                  key={m.yearMonth}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredBudgetMonth(idx)}
+                  onClick={() => toggleExpandBudgetMonth(m.yearMonth)}
+                >
+                  {isHovered && (
+                    <rect
+                      x={marginLeft + idx * colW + 2}
+                      y={marginTop}
+                      width={colW - 4}
+                      height={plotH}
+                      rx="6"
+                      fill="rgba(255,255,255,0.04)"
+                    />
+                  )}
+
+                  {BUDGET_GROUPS.map(g => {
+                    const segVal = m.groups[g.key]?.cents || 0;
+                    if (segVal <= 0) return null;
+                    const yTop = yFor(accVal + segVal);
+                    const yBot = yFor(accVal);
+                    const segH = Math.max(0, yBot - yTop);
+                    accVal += segVal;
+                    return (
+                      <rect
+                        key={g.key}
+                        x={x}
+                        y={yTop}
+                        width={barW}
+                        height={segH}
+                        fill={g.color}
+                        opacity={isHovered ? 1 : 0.88}
+                      />
+                    );
+                  })}
+
+                  {/* Bloco translúcido da Sobra Real até a linha do Salário (quando sobra > 0) */}
+                  {monthlySalaryCents > 0 && m.leftoverCents > 0 && (
+                    <rect
+                      x={x}
+                      y={yFor(monthlySalaryCents)}
+                      width={barW}
+                      height={Math.max(0, yFor(m.totalOutflowCents) - yFor(monthlySalaryCents))}
+                      fill="rgba(16, 185, 129, 0.22)"
+                      stroke="rgba(16, 185, 129, 0.55)"
+                      strokeDasharray="3 2"
+                      strokeWidth="1"
+                    />
+                  )}
+
+                  {/* Rótulo da sobra acima da barra */}
+                  {monthlySalaryCents > 0 && (
+                    <text
+                      x={cx}
+                      y={Math.min(yFor(Math.max(m.totalOutflowCents, monthlySalaryCents)) - 6, marginTop + plotH - 8)}
+                      textAnchor="middle"
+                      fill={m.leftoverCents >= 0 ? '#34d399' : '#fb7185'}
+                      fontSize="9.5"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      {m.leftoverCents >= 0 ? '+' : ''}
+                      {Math.round(m.leftoverCents / 100)}
+                    </text>
+                  )}
+
+                  {/* Rótulo do mês no eixo X */}
+                  <text
+                    x={cx}
+                    y={height - 18}
+                    textAnchor="middle"
+                    fill={m.isCurrent ? '#38bdf8' : isHovered ? '#ffffff' : '#9ca3af'}
+                    fontSize="10.5"
+                    fontWeight={m.isCurrent || isHovered ? '700' : '500'}
+                  >
+                    {m.shortWithYear}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Linha tracejada do Salário Mensal */}
+            {salaryY !== null && (
+              <g>
+                <line
+                  x1={marginLeft}
+                  y1={salaryY}
+                  x2={width - marginRight}
+                  y2={salaryY}
+                  stroke="#10b981"
+                  strokeWidth="1.75"
+                  strokeDasharray="6 4"
+                />
+                <text
+                  x={width - marginRight}
+                  y={salaryY - 5}
+                  textAnchor="end"
+                  fill="#34d399"
+                  fontSize="10"
+                  fontWeight="700"
+                >
+                  Salário: {formatBRL(monthlySalaryCents)}
+                </text>
+              </g>
+            )}
+          </svg>
+        </div>
+
+        {/* Barra de inspeção do mês em foco */}
+        {activeMonth ? (
+          <div className="p-3 rounded-lg bg-dark-900/70 border border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-white">{activeMonth.fullLabel}</span>
+              <span className="text-gray-400">•</span>
+              <span className="text-gray-300">
+                Saídas: <strong className="text-rose-400 font-mono">{formatBRL(activeMonth.totalOutflowCents)}</strong>
+              </span>
+              <span className="text-gray-400">•</span>
+              <span className="text-gray-300">
+                Sobra Real:{' '}
+                <strong className={`font-mono ${activeMonth.leftoverCents >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {activeMonth.leftoverCents >= 0 ? '+' : ''}{formatBRL(activeMonth.leftoverCents)}
+                </strong>
+                {monthlySalaryCents > 0 && (
+                  <span className="text-gray-400 ml-1">({activeMonth.leftoverPercent}%)</span>
+                )}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+              {BUDGET_GROUPS.map(g => {
+                const val = activeMonth.groups[g.key]?.cents || 0;
+                if (val <= 0) return null;
+                return (
+                  <span key={g.key} className="flex items-center gap-1 text-gray-300">
+                    <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: g.color }} />
+                    {g.shortLabel}: <strong className="font-mono text-white">{formatBRL(val)}</strong>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="text-[11px] text-gray-500 text-center">
+            Passe o mouse sobre um mês para inspecionar a composição ou clique na barra para expandir o detalhamento abaixo.
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // Gráfico SVG Interativo da Projeção de Saldo (Dinheiro Guardado vs Saldo Líquido)
   const renderBalanceProjectionChart = () => {
@@ -2912,6 +3444,18 @@ export default function App() {
             </button>
 
             <button
+              onClick={() => setActiveTab('budget')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                activeTab === 'budget'
+                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                  : 'text-gray-400 hover:bg-white/5 hover:text-gray-200'
+              }`}
+            >
+              <PiggyBank size={17} />
+              <span>Orçamento & Sobra</span>
+            </button>
+
+            <button
               onClick={() => setActiveTab('planning')}
               className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === 'planning'
@@ -2980,6 +3524,7 @@ export default function App() {
                 {activeTab === 'reports' && 'Gráficos & Análises Financeiras'}
                 {activeTab === 'annual' && 'Variação Anual de Contas'}
                 {activeTab === 'projection' && 'Projeção de Saldo & Reserva'}
+                {activeTab === 'budget' && 'Orçamento, Destino & Sobra Mensal'}
                 {activeTab === 'planning' && 'Desejos & Planos'}
                 {activeTab === 'accounts' && 'Minhas Contas, Cartões & Categorias'}
               </h1>
@@ -2989,6 +3534,7 @@ export default function App() {
                 {activeTab === 'reports' && `Visão analítica por categorias, faturas de cartões e tabelas de ${monthLabel}.`}
                 {activeTab === 'annual' && 'Evolução e projeção do valor total das contas ao longo de 1 ano (12 meses).'}
                 {activeTab === 'projection' && 'Projete quanto dinheiro você terá guardado em uma data futura somando seu salário mensal conforme as dívidas são quitadas.'}
+                {activeTab === 'budget' && 'Veja mês a mês para onde está indo cada real e quanto efetivamente sobra do seu salário para guardar.'}
                 {activeTab === 'planning' && `Cadastre compras ou projetos futuros e simule o impacto no seu financeiro em ${monthLabel}.`}
                 {activeTab === 'accounts' && 'Gerencie limites, dias de vencimento, saldos e categorias personalizadas.'}
               </p>
@@ -3050,6 +3596,17 @@ export default function App() {
                     />
                     <span>Somar salário já neste mês</span>
                   </label>
+                  {monthlyEstimatedLivingCostCents > 0 && (
+                    <label className="flex items-center gap-1.5 text-[11px] text-amber-300/90 cursor-pointer select-none ml-1" title="Desconta mensalmente os valores estimados de Comida e Contas da Casa">
+                      <input
+                        type="checkbox"
+                        checked={includeEstimatedBudgetsInProjection}
+                        onChange={e => setIncludeEstimatedBudgetsInProjection(e.target.checked)}
+                        className="rounded border-white/20 bg-dark-900 text-emerald-500 focus:ring-0"
+                      />
+                      <span>Descontar comida + contas ({formatBRL(monthlyEstimatedLivingCostCents)}/mês)</span>
+                    </label>
+                  )}
                 </form>
 
                 {/* Seletor de Época Alvo (Mês / Ano) */}
@@ -3113,6 +3670,118 @@ export default function App() {
                   Horizonte: <strong className="text-white">{balanceProjection.horizonMonths} {balanceProjection.horizonMonths === 1 ? 'mês' : 'meses'}</strong> a partir de hoje
                 </span>
               </div>
+            </div>
+          ) : activeTab === 'budget' ? (
+            <div className="p-4 mb-6 rounded-xl bg-dark-800/50 border border-white/5 space-y-3">
+              <form onSubmit={handleSaveMonthlyBudgets} className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  {/* Salário Mensal */}
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 text-xs text-gray-300 font-semibold">
+                      <DollarSign size={14} className="text-emerald-400" />
+                      <span>Salário:</span>
+                    </div>
+                    <div className="flex items-center bg-dark-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-emerald-500">
+                      <span className="text-xs text-gray-500 mr-1.5 font-mono">R$</span>
+                      <input
+                        type="text"
+                        value={salaryInputReais}
+                        onChange={e => setSalaryInputReais(e.target.value)}
+                        placeholder="5.000,00"
+                        className="bg-transparent text-xs font-semibold text-white w-24 focus:outline-none font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Comida Estimada */}
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 text-xs text-gray-300 font-semibold">
+                      <Utensils size={14} className="text-orange-400" />
+                      <span>Comida (est.):</span>
+                    </div>
+                    <div className="flex items-center bg-dark-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-orange-500">
+                      <span className="text-xs text-gray-500 mr-1.5 font-mono">R$</span>
+                      <input
+                        type="text"
+                        value={foodBudgetInputReais}
+                        onChange={e => setFoodBudgetInputReais(e.target.value)}
+                        placeholder="800,00"
+                        className="bg-transparent text-xs font-semibold text-white w-24 focus:outline-none font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Contas Fixas/Variáveis Estimadas */}
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 text-xs text-gray-300 font-semibold" title="Soma estimada mensal de água, luz, gás e demais contas variáveis de casa">
+                      <Home size={14} className="text-blue-400" />
+                      <span>Contas da Casa (est.):</span>
+                    </div>
+                    <div className="flex items-center bg-dark-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-blue-500">
+                      <span className="text-xs text-gray-500 mr-1.5 font-mono">R$</span>
+                      <input
+                        type="text"
+                        value={fixedBillsBudgetInputReais}
+                        onChange={e => setFixedBillsBudgetInputReais(e.target.value)}
+                        placeholder="600,00"
+                        className="bg-transparent text-xs font-semibold text-white w-24 focus:outline-none font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                  >
+                    Salvar Orçamento
+                  </button>
+                </div>
+
+                {/* Controle de Horizonte */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {budgetHorizonMode === 'calendar' && (
+                    <div className="flex items-center gap-1 bg-dark-900/70 border border-white/10 rounded-lg p-1">
+                      <button
+                        type="button"
+                        onClick={() => setBudgetYear(prev => prev - 1)}
+                        className="p-1 rounded bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white transition-colors"
+                        title="Ano Anterior"
+                      >
+                        <ChevronLeft size={14} />
+                      </button>
+                      <span className="px-2 text-xs font-bold text-white">{budgetYear}</span>
+                      <button
+                        type="button"
+                        onClick={() => setBudgetYear(prev => prev + 1)}
+                        className="p-1 rounded bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white transition-colors"
+                        title="Próximo Ano"
+                      >
+                        <ChevronRight size={14} />
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex items-center bg-dark-900/70 border border-white/10 rounded-lg p-0.5 text-[11px] font-semibold">
+                    {[
+                      { key: 'next6', label: '6 Meses' },
+                      { key: 'next12', label: '12 Meses' },
+                      { key: 'calendar', label: 'Ano Calendário' }
+                    ].map(opt => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setBudgetHorizonMode(opt.key)}
+                        className={`px-2.5 py-1 rounded-md transition-colors ${
+                          budgetHorizonMode === opt.key
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            : 'text-gray-400 hover:text-gray-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </form>
             </div>
           ) : activeTab === 'annual' ? (
             <div className="p-3.5 mb-6 rounded-xl bg-dark-800/50 border border-white/5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -5250,13 +5919,15 @@ export default function App() {
                             </td>
                             <td className="p-2.5 text-right font-mono">
                               <div className="text-rose-400 font-medium">
-                                {m.unpaidExpensesCents > 0 ? `-${formatBRL(m.unpaidExpensesCents)}` : formatBRL(0)}
+                                {m.totalOutflowCents > 0 ? `-${formatBRL(m.totalOutflowCents)}` : formatBRL(0)}
                               </div>
-                              {(m.installmentCents > 0 || m.recurringCents > 0) && (
+                              {(m.installmentCents > 0 || m.recurringCents > 0 || m.estimatedLivingCents > 0) && (
                                 <div className="text-[10px] text-gray-500">
                                   {m.recurringCents > 0 && `Fixas ${formatBRL(m.recurringCents)}`}
                                   {m.recurringCents > 0 && m.installmentCents > 0 && ' • '}
                                   {m.installmentCents > 0 && `Parc. ${formatBRL(m.installmentCents)}`}
+                                  {(m.recurringCents > 0 || m.installmentCents > 0) && m.estimatedLivingCents > 0 && ' • '}
+                                  {m.estimatedLivingCents > 0 && `Est. ${formatBRL(m.estimatedLivingCents)}`}
                                 </div>
                               )}
                             </td>
@@ -5289,6 +5960,321 @@ export default function App() {
                               </button>
                             </td>
                           </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* VIEW: ORÇAMENTO & SOBRA MENSAL */}
+          {activeTab === 'budget' && (
+            <div className="space-y-6">
+              {monthlySalaryCents === 0 && (
+                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-3 text-xs text-amber-200">
+                  <AlertCircle size={18} className="text-amber-400 shrink-0" />
+                  <span>
+                    Informe seu <strong>salário mensal</strong>, a estimativa de <strong>comida</strong> e de <strong>contas da casa</strong> acima e clique em <strong>Salvar Orçamento</strong> para ver quanto efetivamente sobra em cada mês.
+                  </span>
+                </div>
+              )}
+
+              {/* KPIs do Período */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="p-4 rounded-xl bg-dark-800/60 border border-emerald-500/20">
+                  <div className="flex items-center justify-between text-gray-400 mb-2">
+                    <span className="text-xs font-medium uppercase tracking-wider">Sobra Média Mensal</span>
+                    <PiggyBank size={16} className="text-emerald-400" />
+                  </div>
+                  <div className={`text-2xl font-bold tracking-tight ${
+                    monthlyBudgetBreakdown.avgLeftoverCents < 0 ? 'text-rose-400' : 'text-emerald-400'
+                  }`}>
+                    {monthlyBudgetBreakdown.avgLeftoverCents >= 0 ? '+' : ''}
+                    {formatBRL(monthlyBudgetBreakdown.avgLeftoverCents)}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1">
+                    {monthlySalaryCents > 0 ? (
+                      <>Equivalente a <strong className={monthlyBudgetBreakdown.avgLeftoverPercent >= 0 ? 'text-emerald-300' : 'text-rose-300'}>{monthlyBudgetBreakdown.avgLeftoverPercent}%</strong> do salário</>
+                    ) : (
+                      'Informe o salário para ver o %'
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-dark-800/60 border border-white/5">
+                  <div className="flex items-center justify-between text-gray-400 mb-2">
+                    <span className="text-xs font-medium uppercase tracking-wider">
+                      Potencial de Guarda ({monthlyBudgetBreakdown.months.length}m)
+                    </span>
+                    <Wallet size={16} className="text-sky-400" />
+                  </div>
+                  <div className={`text-2xl font-bold tracking-tight ${
+                    monthlyBudgetBreakdown.totalLeftoverCents < 0 ? 'text-rose-400' : 'text-sky-400'
+                  }`}>
+                    {monthlyBudgetBreakdown.totalLeftoverCents >= 0 ? '+' : ''}
+                    {formatBRL(monthlyBudgetBreakdown.totalLeftoverCents)}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1">
+                    Saída média: <strong className="text-rose-300">{formatBRL(monthlyBudgetBreakdown.avgOutflowCents)}</strong>/mês
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-dark-800/60 border border-white/5">
+                  <div className="flex items-center justify-between text-gray-400 mb-2">
+                    <span className="text-xs font-medium uppercase tracking-wider">Maior Destino de Gasto</span>
+                    <PieChart size={16} className="text-purple-400" />
+                  </div>
+                  <div className="text-xl font-bold tracking-tight text-white truncate">
+                    {monthlyBudgetBreakdown.topDestination && monthlyBudgetBreakdown.topDestination.totalCents > 0
+                      ? monthlyBudgetBreakdown.topDestination.shortLabel
+                      : '—'}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1">
+                    {monthlyBudgetBreakdown.topDestination && monthlyBudgetBreakdown.topDestination.totalCents > 0 ? (
+                      <>
+                        Média <strong className="text-gray-200">{formatBRL(monthlyBudgetBreakdown.topDestination.avgCents)}</strong>/mês ({monthlyBudgetBreakdown.topDestination.shareOfOutflow}% das saídas)
+                      </>
+                    ) : (
+                      'Sem gastos no período'
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-dark-800/60 border border-white/5">
+                  <div className="flex items-center justify-between text-gray-400 mb-2">
+                    <span className="text-xs font-medium uppercase tracking-wider">Melhor Mês de Sobra</span>
+                    <TrendingUp size={16} className="text-emerald-400" />
+                  </div>
+                  <div className="text-xl font-bold tracking-tight text-emerald-400">
+                    {monthlyBudgetBreakdown.bestMonth
+                      ? `${monthlyBudgetBreakdown.bestMonth.leftoverCents >= 0 ? '+' : ''}${formatBRL(monthlyBudgetBreakdown.bestMonth.leftoverCents)}`
+                      : '—'}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1">
+                    {monthlyBudgetBreakdown.bestMonth ? (
+                      <>
+                        Em <strong className="text-gray-200">{monthlyBudgetBreakdown.bestMonth.fullLabel}</strong>
+                        {monthlyBudgetBreakdown.tightestMonth && monthlyBudgetBreakdown.tightestMonth.yearMonth !== monthlyBudgetBreakdown.bestMonth.yearMonth && (
+                          <> • Mais apertado: {monthlyBudgetBreakdown.tightestMonth.shortWithYear}</>
+                        )}
+                      </>
+                    ) : '—'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Resumo Médio por Destino (Para onde está indo o dinheiro) */}
+              <div className="p-4 rounded-xl bg-dark-800/40 border border-white/5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">Para Onde Vai Seu Dinheiro (Média Mensal no Período)</h2>
+                    <p className="text-[11px] text-gray-400">
+                      Classificação sem dupla contagem: categorias Empresa e Streaming primeiro, depois Parcelas de Cartão, estimativas de Comida e Contas da Casa, e demais gastos.
+                    </p>
+                  </div>
+                  <span className="text-xs text-gray-400 font-mono">
+                    Custo de vida est.: <strong className="text-gray-200">{formatBRL(monthlyEstimatedLivingCostCents)}/mês</strong>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                  {monthlyBudgetBreakdown.groupTotals.map(g => (
+                    <div key={g.key} className="p-3 rounded-lg bg-dark-900/60 border border-white/5 space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: g.color }} />
+                        <span className="text-[11px] font-semibold text-gray-300 truncate" title={g.label}>{g.shortLabel}</span>
+                      </div>
+                      <div className="text-sm font-bold font-mono text-white">
+                        {formatBRL(g.avgCents)}
+                        <span className="text-[10px] font-normal text-gray-500">/mês</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-gray-400">
+                        <span>{g.shareOfOutflow}% saídas</span>
+                        {monthlySalaryCents > 0 && <span>{g.shareOfSalary}% sal.</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Gráfico Empilhado Mês a Mês */}
+              <div className="p-5 rounded-xl bg-dark-800/40 border border-white/5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-white/5">
+                  <div>
+                    <h2 className="text-base font-bold text-white tracking-tight">
+                      Distribuição de Gastos & Sobra Mês a Mês
+                    </h2>
+                    <p className="text-xs text-gray-400">
+                      Cada barra mostra a composição dos gastos daquele mês comparada à linha do seu salário. O bloco verde tracejado representa a sobra real.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                    {BUDGET_GROUPS.map(g => (
+                      <div key={g.key} className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: g.color }} />
+                        <span className="text-gray-300">{g.shortLabel}</span>
+                      </div>
+                    ))}
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-sm inline-block bg-emerald-500/30 border border-emerald-400 border-dashed" />
+                      <span className="text-emerald-300 font-medium">Sobra</span>
+                    </div>
+                  </div>
+                </div>
+
+                {renderMonthlyBudgetChart()}
+              </div>
+
+              {/* Tabela Detalhada Mês a Mês */}
+              <div className="p-4 rounded-xl bg-dark-800/40 border border-white/5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-gray-200">
+                    Detalhamento Mês a Mês ({monthlyBudgetBreakdown.months.length} meses)
+                  </h3>
+                  <span className="text-xs text-gray-400">
+                    Clique em qualquer mês para expandir os gastos de cada grupo
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-white/5 text-gray-400 uppercase font-semibold text-[10px] tracking-wider">
+                        <th className="p-2.5">Mês</th>
+                        <th className="p-2.5 text-right">Salário</th>
+                        <th className="p-2.5 text-right" style={{ color: '#a5b4fc' }}>Parc. Cartão</th>
+                        <th className="p-2.5 text-right" style={{ color: '#bef264' }}>Empresa</th>
+                        <th className="p-2.5 text-right" style={{ color: '#d8b4fe' }}>Streaming</th>
+                        <th className="p-2.5 text-right" style={{ color: '#fdba74' }}>Comida (est.)</th>
+                        <th className="p-2.5 text-right" style={{ color: '#93c5fd' }}>Contas (est.)</th>
+                        <th className="p-2.5 text-right">Outros</th>
+                        <th className="p-2.5 text-right">Total Saídas</th>
+                        <th className="p-2.5 text-right">Sobra Real</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {monthlyBudgetBreakdown.months.map(m => {
+                        const isExpanded = Boolean(expandedBudgetMonths[m.yearMonth]);
+                        return (
+                          <React.Fragment key={m.yearMonth}>
+                            <tr
+                              onClick={() => toggleExpandBudgetMonth(m.yearMonth)}
+                              className={`cursor-pointer hover:bg-white/5 transition-colors ${
+                                m.isCurrent ? 'bg-sky-500/5' : ''
+                              }`}
+                            >
+                              <td className="p-2.5 font-medium text-gray-200 whitespace-nowrap">
+                                <div className="flex items-center gap-1.5">
+                                  {isExpanded ? <ChevronUp size={13} className="text-emerald-400" /> : <ChevronDown size={13} className="text-gray-500" />}
+                                  <span>{m.fullLabel}</span>
+                                  {m.isCurrent && (
+                                    <span className="text-[9px] bg-sky-500/20 text-sky-300 px-1.5 py-0.5 rounded font-bold">
+                                      Atual
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-emerald-400">
+                                {m.salaryCents > 0 ? formatBRL(m.salaryCents) : '—'}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-gray-200">
+                                {m.groups.cardInstallments.cents > 0 ? formatBRL(m.groups.cardInstallments.cents) : <span className="text-gray-600">—</span>}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-gray-200">
+                                {m.groups.company.cents > 0 ? formatBRL(m.groups.company.cents) : <span className="text-gray-600">—</span>}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-gray-200">
+                                {m.groups.streaming.cents > 0 ? formatBRL(m.groups.streaming.cents) : <span className="text-gray-600">—</span>}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-orange-300/90">
+                                {m.groups.food.cents > 0 ? formatBRL(m.groups.food.cents) : <span className="text-gray-600">—</span>}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-blue-300/90">
+                                {m.groups.fixedBills.cents > 0 ? formatBRL(m.groups.fixedBills.cents) : <span className="text-gray-600">—</span>}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-gray-300">
+                                {m.groups.other.cents > 0 ? formatBRL(m.groups.other.cents) : <span className="text-gray-600">—</span>}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-rose-400 font-semibold">
+                                {formatBRL(m.totalOutflowCents)}
+                              </td>
+                              <td className="p-2.5 text-right font-mono font-bold whitespace-nowrap">
+                                <span className={m.leftoverCents >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                  {m.leftoverCents >= 0 ? '+' : ''}{formatBRL(m.leftoverCents)}
+                                </span>
+                                {m.salaryCents > 0 && (
+                                  <span className="block text-[10px] font-normal text-gray-400">
+                                    {m.leftoverPercent}% do salário
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+
+                            {isExpanded && (
+                              <tr className="bg-dark-900/70">
+                                <td colSpan={10} className="p-4">
+                                  <div className="space-y-3">
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-xs font-semibold text-white">
+                                        Composição detalhada de {m.fullLabel}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleJumpToMonth(m.offsetFromNow);
+                                        }}
+                                        className="px-2.5 py-1 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 rounded transition-colors"
+                                      >
+                                        Abrir despesas deste mês →
+                                      </button>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                      {BUDGET_GROUPS.map(g => {
+                                        const gData = m.groups[g.key];
+                                        if (!gData || gData.cents <= 0) return null;
+                                        return (
+                                          <div key={g.key} className="p-3 rounded-lg bg-dark-800/70 border border-white/5 space-y-2">
+                                            <div className="flex items-center justify-between pb-1.5 border-b border-white/5">
+                                              <span className="flex items-center gap-1.5 text-xs font-semibold text-gray-200">
+                                                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: g.color }} />
+                                                {g.label}
+                                              </span>
+                                              <span className="text-xs font-bold font-mono text-white">{formatBRL(gData.cents)}</span>
+                                            </div>
+                                            {gData.items.length > 0 ? (
+                                              <ul className="space-y-1 max-h-36 overflow-y-auto pr-1">
+                                                {gData.items.map((item, idx) => (
+                                                  <li key={`${item.id}-${idx}`} className="flex items-center justify-between gap-2 text-[11px] text-gray-300">
+                                                    <span className="truncate">
+                                                      {item.description}
+                                                      {item.frequency_type === 'installment' && item.total_installments && (
+                                                        <span className="text-gray-500 ml-1">
+                                                          ({item.current_installment}/{item.total_installments})
+                                                        </span>
+                                                      )}
+                                                    </span>
+                                                    <span className="font-mono text-gray-200 shrink-0">{formatBRL(item.amount_cents)}</span>
+                                                  </li>
+                                                ))}
+                                              </ul>
+                                            ) : (
+                                              <p className="text-[11px] text-gray-400">
+                                                Valor mensal estimado informado no orçamento.
+                                              </p>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
                         );
                       })}
                     </tbody>
@@ -5785,35 +6771,64 @@ export default function App() {
           {/* VIEW: CONTAS & CARTÕES */}
           {activeTab === 'accounts' && (
             <div className="space-y-8">
-              {/* Seção Renda Mensal (Salário) */}
-              <div className="p-4 rounded-xl bg-dark-800/60 border border-emerald-500/20 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              {/* Seção Renda Mensal & Orçamento Estimado */}
+              <div className="p-4 rounded-xl bg-dark-800/60 border border-emerald-500/20 space-y-4">
                 <div className="flex items-center gap-3">
                   <div className="p-2.5 rounded-lg bg-emerald-500/15 text-emerald-400">
                     <DollarSign size={18} />
                   </div>
                   <div>
-                    <h2 className="text-sm font-semibold text-gray-100">Renda Mensal (Salário)</h2>
+                    <h2 className="text-sm font-semibold text-gray-100">Renda Mensal & Custo de Vida Estimado</h2>
                     <p className="text-xs text-gray-400">
-                      Usado na aba Projeção de Saldo para calcular quanto dinheiro você terá guardado ao longo do tempo.
+                      Usado nas abas <strong>Orçamento & Sobra</strong> e <strong>Projeção de Saldo</strong> para estimar quanto efetivamente sobra por mês.
                     </p>
                   </div>
                 </div>
-                <form onSubmit={handleSaveSalary} className="flex items-center gap-2 shrink-0">
-                  <div className="flex items-center bg-dark-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-emerald-500">
-                    <span className="text-xs text-gray-500 mr-1.5 font-mono">R$</span>
-                    <input
-                      type="text"
-                      value={salaryInputReais}
-                      onChange={e => setSalaryInputReais(e.target.value)}
-                      placeholder="5.000,00"
-                      className="bg-transparent text-xs font-semibold text-white w-28 focus:outline-none font-mono"
-                    />
+                <form onSubmit={handleSaveMonthlyBudgets} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                  <div>
+                    <label className="block text-[11px] font-medium text-gray-400 mb-1">Salário Mensal</label>
+                    <div className="flex items-center bg-dark-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-emerald-500">
+                      <span className="text-xs text-gray-500 mr-1.5 font-mono">R$</span>
+                      <input
+                        type="text"
+                        value={salaryInputReais}
+                        onChange={e => setSalaryInputReais(e.target.value)}
+                        placeholder="5.000,00"
+                        className="bg-transparent text-xs font-semibold text-white w-full focus:outline-none font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-gray-400 mb-1">Comida (estimativa/mês)</label>
+                    <div className="flex items-center bg-dark-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-orange-500">
+                      <span className="text-xs text-gray-500 mr-1.5 font-mono">R$</span>
+                      <input
+                        type="text"
+                        value={foodBudgetInputReais}
+                        onChange={e => setFoodBudgetInputReais(e.target.value)}
+                        placeholder="800,00"
+                        className="bg-transparent text-xs font-semibold text-white w-full focus:outline-none font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-gray-400 mb-1">Contas da Casa (água, luz, etc.)</label>
+                    <div className="flex items-center bg-dark-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-blue-500">
+                      <span className="text-xs text-gray-500 mr-1.5 font-mono">R$</span>
+                      <input
+                        type="text"
+                        value={fixedBillsBudgetInputReais}
+                        onChange={e => setFixedBillsBudgetInputReais(e.target.value)}
+                        placeholder="600,00"
+                        className="bg-transparent text-xs font-semibold text-white w-full focus:outline-none font-mono"
+                      />
+                    </div>
                   </div>
                   <button
                     type="submit"
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                    className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
                   >
-                    Salvar Salário
+                    Salvar Orçamento
                   </button>
                 </form>
               </div>

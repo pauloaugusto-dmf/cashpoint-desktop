@@ -184,10 +184,16 @@ function generateAiFinancialReport(overview, options = {}) {
     paymentsMap.set(`${p.expense_id}:${p.competence_month}`, p.is_paid ? 1 : 0);
   }
 
+  const settings = overview?.settings || {};
+  const savedSalaryCents = parseInt(settings.monthly_salary_cents || '0', 10) || 0;
+  const monthlyFoodBudgetCents = Math.max(0, parseInt(settings.monthly_food_budget_cents || '0', 10) || 0);
+  const monthlyFixedBillsBudgetCents = Math.max(0, parseInt(settings.monthly_fixed_bills_budget_cents || '0', 10) || 0);
+  const monthlyEstimatedLivingCostCents = monthlyFoodBudgetCents + monthlyFixedBillsBudgetCents;
+
   const monthlyIncomeCents =
     typeof options.monthlyIncomeCents === 'number' && options.monthlyIncomeCents > 0
       ? Math.round(options.monthlyIncomeCents)
-      : null;
+      : (savedSalaryCents > 0 ? savedSalaryCents : null);
   const mainGoal = (options.mainGoal || '').trim();
   const notes = (options.notes || '').trim();
 
@@ -206,7 +212,9 @@ function generateAiFinancialReport(overview, options = {}) {
 
   const projectedEndOfMonthBalanceCents = totalBalanceCents - monthPendingCents;
   const estimatedMonthlySurplusCents =
-    monthlyIncomeCents !== null ? monthlyIncomeCents - monthTotalCents : null;
+    monthlyIncomeCents !== null
+      ? monthlyIncomeCents - monthTotalCents - monthlyEstimatedLivingCostCents
+      : null;
 
   const fixedCommitmentCents = currentMonthExpenses
     .filter((e) => e.frequency_type === 'recurring' || e.frequency_type === 'installment')
@@ -370,7 +378,7 @@ function generateAiFinancialReport(overview, options = {}) {
       .reduce((s, e) => s + (e.amount_cents || 0), 0);
     const instExps = mExps.filter((e) => e.frequency_type === 'installment');
     const instCents = instExps.reduce((s, e) => s + (e.amount_cents || 0), 0);
-    const totalCommitted = recCents + instCents;
+    const totalCommitted = recCents + instCents + monthlyEstimatedLivingCostCents;
     const surplusCents = monthlyIncomeCents !== null ? monthlyIncomeCents - totalCommitted : null;
 
     const endingThisMonth = instExps
@@ -474,6 +482,12 @@ function generateAiFinancialReport(overview, options = {}) {
   // Seção 1: Contexto Pessoal
   lines.push('## 1. Contexto Pessoal');
   lines.push(`- **Renda mensal líquida:** ${monthlyIncomeCents !== null ? formatBRL(monthlyIncomeCents) : 'Não informada'}`);
+  if (monthlyFoodBudgetCents > 0) {
+    lines.push(`- **Estimativa mensal de comida:** ${formatBRL(monthlyFoodBudgetCents)}`);
+  }
+  if (monthlyFixedBillsBudgetCents > 0) {
+    lines.push(`- **Estimativa mensal de contas da casa (água, luz, etc.):** ${formatBRL(monthlyFixedBillsBudgetCents)}`);
+  }
   lines.push(`- **Objetivo principal:** ${mainGoal || 'Não informado'}`);
   if (notes) {
     lines.push(`- **Observações adicionais:** ${notes.replace(/\r?\n/g, ' ')}`);
@@ -488,9 +502,12 @@ function generateAiFinancialReport(overview, options = {}) {
   lines.push(`| Total de despesas do mês (ativas) | ${formatBRL(monthTotalCents)} | ${formatPercent(monthTotalCents, monthlyIncomeCents)} |`);
   lines.push(`| — Já pago no mês | ${formatBRL(monthPaidCents)} | ${formatPercent(monthPaidCents, monthlyIncomeCents)} |`);
   lines.push(`| — Pendente no mês | ${formatBRL(monthPendingCents)} | ${formatPercent(monthPendingCents, monthlyIncomeCents)} |`);
+  if (monthlyEstimatedLivingCostCents > 0) {
+    lines.push(`| Custo de vida estimado (Comida + Contas da Casa) | ${formatBRL(monthlyEstimatedLivingCostCents)} | ${formatPercent(monthlyEstimatedLivingCostCents, monthlyIncomeCents)} |`);
+  }
   lines.push(`| Saldo projetado ao fim do mês (Saldo - Pendente) | ${formatBRL(projectedEndOfMonthBalanceCents)} | — |`);
   if (estimatedMonthlySurplusCents !== null) {
-    lines.push(`| Sobra mensal estimada (Renda - Despesas do mês) | ${formatBRL(estimatedMonthlySurplusCents)} | ${formatPercent(estimatedMonthlySurplusCents, monthlyIncomeCents)} |`);
+    lines.push(`| Sobra mensal estimada (Renda - Despesas - Estimativas) | ${formatBRL(estimatedMonthlySurplusCents)} | ${formatPercent(estimatedMonthlySurplusCents, monthlyIncomeCents)} |`);
   }
   lines.push(`| Comprometimento fixo (Recorrentes + Parcelas do mês) | ${formatBRL(fixedCommitmentCents)} | ${formatPercent(fixedCommitmentCents, monthlyIncomeCents)} |`);
   lines.push(`| Dívida futura em parcelas (a partir do próximo mês) | ${formatBRL(totalFutureInstallmentDebtCents)} | — |`);
