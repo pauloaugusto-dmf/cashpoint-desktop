@@ -647,4 +647,14 @@ function generateAiFinancialReport(overview, options = {}) {
 
 module.exports = {
   generateAiFinancialReport,
+  formatBRL,
+  formatYearMonth,
+  parseYearMonth,
+  getExpenseCompetence,
+  diffMonthsBetween,
+  getExpensesForMonth,
+  getRemainingFutureInstallments,
+  formatPaymentMethod,
+  translateFrequency,
+  translatePriority,
 };

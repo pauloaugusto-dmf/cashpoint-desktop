@@ -20,6 +20,8 @@ async function initDatabase() {
   });
 
   await dbInstance.exec('PRAGMA foreign_keys = ON;');
+  await dbInstance.exec('PRAGMA journal_mode = WAL;');
+  await dbInstance.exec('PRAGMA busy_timeout = 5000;');
 
   // Accounts
   await dbInstance.exec(`

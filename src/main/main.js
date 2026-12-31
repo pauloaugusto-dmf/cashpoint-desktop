@@ -1,9 +1,20 @@
 // src/main/main.js
-const { app, BrowserWindow, Menu, MenuItem } = require('electron');
-const path = require('path');
-const { setupIpcHandlers } = require('./ipcHandlers');
-const { initDatabase } = require('./sqlite');
+if (process.argv.includes('--mcp')) {
+  const { startServer } = require('../mcp/server');
+  startServer().catch((err) => {
+    console.error('[cashpoint-mcp] Erro fatal:', err);
+    process.exit(1);
+  });
+} else {
+  const { app, BrowserWindow, Menu, MenuItem } = require('electron');
+  const path = require('path');
+  const { setupIpcHandlers } = require('./ipcHandlers');
+  const { initDatabase } = require('./sqlite');
 
+  startDesktopApp(app, BrowserWindow, Menu, MenuItem, path, setupIpcHandlers, initDatabase);
+}
+
+function startDesktopApp(app, BrowserWindow, Menu, MenuItem, path, setupIpcHandlers, initDatabase) {
 let mainWindow;
 
 app.disableHardwareAcceleration();
@@ -148,3 +159,4 @@ app.on('window-all-closed', () => {
     app.quit();
   }
 });
+}
